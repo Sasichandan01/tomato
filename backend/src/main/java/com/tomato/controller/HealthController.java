@@ -1,4 +1,4 @@
-package com.tomato.common;
+package com.tomato.controller;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
