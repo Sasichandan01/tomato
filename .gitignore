@@ -22,3 +22,8 @@ backend/target/
 .DS_Store
 *.log
 logs/
+
+# Local-only planning notes (not committed to Git)
+PROJECT_PLAN.md
+PHASES.md
+PROGRESS.md
