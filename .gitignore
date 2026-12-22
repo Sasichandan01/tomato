@@ -1,0 +1,24 @@
+# Build outputs
+target/
+backend/target/
+*.jar
+*.war
+*.class
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# IDE and editor files
+.idea/
+*.iml
+.vscode/
+.settings/
+.project
+.classpath
+
+# OS and logs
+.DS_Store
+*.log
+logs/
