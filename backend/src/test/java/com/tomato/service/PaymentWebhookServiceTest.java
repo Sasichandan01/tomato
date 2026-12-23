@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -14,7 +15,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tomato.dto.PaymentWebhookResponse;
 import com.tomato.entity.Order;
 import com.tomato.entity.OrderStatus;
-import com.tomato.entity.PaymentEvent;
 import com.tomato.entity.PaymentStatus;
 import com.tomato.exception.ApiException;
 import com.tomato.repository.OrderRepository;
@@ -32,7 +32,6 @@ import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.transaction.support.TransactionOperations;
 
@@ -93,7 +92,9 @@ class PaymentWebhookServiceTest {
         Order order = newOrder(orderId, new BigDecimal("240.00"));
         when(paymentEventRepository.existsById("evt_1")).thenReturn(false);
         when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
-        when(paymentEventRepository.saveAndFlush(any(PaymentEvent.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(paymentEventRepository.insertIfAbsent(
+                eq("evt_1"), eq(orderId), eq("payment.succeeded"), eq(new BigDecimal("240.00")), any(Instant.class)))
+                .thenReturn(1);
         when(orderRepository.save(order)).thenReturn(order);
 
         byte[] body = payload("evt_1", "payment.succeeded", orderId, "240");
@@ -106,9 +107,10 @@ class PaymentWebhookServiceTest {
         assertEquals(PaymentStatus.PAID, response.paymentStatus());
         assertNotNull(order.getAcceptedAt());
 
-        ArgumentCaptor<PaymentEvent> captor = ArgumentCaptor.forClass(PaymentEvent.class);
-        verify(paymentEventRepository).saveAndFlush(captor.capture());
-        assertEquals(new BigDecimal("240.00"), captor.getValue().getAmount());
+        ArgumentCaptor<BigDecimal> amountCaptor = ArgumentCaptor.forClass(BigDecimal.class);
+        verify(paymentEventRepository).insertIfAbsent(
+                eq("evt_1"), eq(orderId), eq("payment.succeeded"), amountCaptor.capture(), any(Instant.class));
+        assertEquals(new BigDecimal("240.00"), amountCaptor.getValue());
     }
 
     @Test
@@ -122,17 +124,18 @@ class PaymentWebhookServiceTest {
         assertEquals(HttpStatus.CONFLICT, ex.getStatus());
         verify(orderRepository, never()).findById(any());
         verify(orderRepository, never()).save(any());
-        verify(paymentEventRepository, never()).saveAndFlush(any());
+        verify(paymentEventRepository, never()).insertIfAbsent(any(), any(), any(), any(), any());
     }
 
     @Test
     void concurrentDuplicateInsertReturns409() throws Exception {
         UUID orderId = UUID.randomUUID();
         Order order = newOrder(orderId, new BigDecimal("150.00"));
-        when(paymentEventRepository.existsById("evt_race")).thenReturn(false, true);
+        when(paymentEventRepository.existsById("evt_race")).thenReturn(false);
         when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
-        when(paymentEventRepository.saveAndFlush(any(PaymentEvent.class)))
-                .thenThrow(new DataIntegrityViolationException("duplicate key"));
+        when(paymentEventRepository.insertIfAbsent(
+                eq("evt_race"), eq(orderId), eq("payment.succeeded"), eq(new BigDecimal("150.00")), any(Instant.class)))
+                .thenReturn(0);
 
         byte[] body = payload("evt_race", "payment.succeeded", orderId, "150.00");
         ApiException ex = assertThrows(ApiException.class, () -> service.handleWebhook(sign(body), body));
@@ -154,7 +157,7 @@ class PaymentWebhookServiceTest {
         assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
         assertEquals(PaymentStatus.UNPAID, order.getPaymentStatus());
         assertEquals(OrderStatus.PLACED, order.getStatus());
-        verify(paymentEventRepository, never()).saveAndFlush(any());
+        verify(paymentEventRepository, never()).insertIfAbsent(any(), any(), any(), any(), any());
         verify(orderRepository, never()).save(any());
     }
 
@@ -168,7 +171,7 @@ class PaymentWebhookServiceTest {
         ApiException ex = assertThrows(ApiException.class, () -> service.handleWebhook(sign(body), body));
 
         assertEquals(HttpStatus.NOT_FOUND, ex.getStatus());
-        verify(paymentEventRepository, never()).saveAndFlush(any());
+        verify(paymentEventRepository, never()).insertIfAbsent(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -178,7 +181,9 @@ class PaymentWebhookServiceTest {
         order.applyStatus(OrderStatus.CANCELLED, Instant.ofEpochSecond(NOW_SECONDS - 10));
         when(paymentEventRepository.existsById("evt_cancel")).thenReturn(false);
         when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
-        when(paymentEventRepository.saveAndFlush(any(PaymentEvent.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(paymentEventRepository.insertIfAbsent(
+                eq("evt_cancel"), eq(orderId), eq("payment.succeeded"), eq(new BigDecimal("180.00")), any(Instant.class)))
+                .thenReturn(1);
         when(orderRepository.save(order)).thenReturn(order);
 
         byte[] body = payload("evt_cancel", "payment.succeeded", orderId, "180.00");
@@ -188,7 +193,8 @@ class PaymentWebhookServiceTest {
         assertEquals(OrderStatus.CANCELLED, response.orderStatus());
         assertEquals(PaymentStatus.PAID, response.paymentStatus());
         assertNull(order.getAcceptedAt());
-        verify(paymentEventRepository).saveAndFlush(any(PaymentEvent.class));
+        verify(paymentEventRepository).insertIfAbsent(
+                eq("evt_cancel"), eq(orderId), eq("payment.succeeded"), eq(new BigDecimal("180.00")), any(Instant.class));
     }
 
     @Test
@@ -201,7 +207,7 @@ class PaymentWebhookServiceTest {
         assertEquals("ignored", response.status());
         assertEquals("evt_other", response.eventId());
         assertNull(response.orderId());
-        verify(paymentEventRepository, never()).saveAndFlush(any());
+        verify(paymentEventRepository, never()).insertIfAbsent(any(), any(), any(), any(), any());
         verify(orderRepository, never()).findById(any());
     }
 

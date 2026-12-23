@@ -36,6 +36,3 @@ app:
   payment:
     webhook-secret: ${PAYMENT_WEBHOOK_SECRET:}
     webhook-tolerance-seconds: ${PAYMENT_WEBHOOK_TOLERANCE_SECONDS:300}
-  payment:
-    webhook-secret: ${PAYMENT_WEBHOOK_SECRET:}
-    webhook-tolerance-seconds: ${PAYMENT_WEBHOOK_TOLERANCE_SECONDS:300}

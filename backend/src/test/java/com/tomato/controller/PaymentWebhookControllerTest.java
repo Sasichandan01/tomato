@@ -1,6 +1,7 @@
 package com.tomato.controller;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -8,7 +9,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.tomato.config.SecurityConfig;
 import com.tomato.entity.Order;
-import com.tomato.entity.PaymentEvent;
 import com.tomato.exception.GlobalExceptionHandler;
 import com.tomato.repository.OrderRepository;
 import com.tomato.repository.PaymentEventRepository;
@@ -89,7 +89,9 @@ class PaymentWebhookControllerTest {
 
         when(paymentEventRepository.existsById("evt_mvc_1")).thenReturn(false);
         when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
-        when(paymentEventRepository.saveAndFlush(any(PaymentEvent.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(paymentEventRepository.insertIfAbsent(
+                eq("evt_mvc_1"), eq(orderId), eq("payment.succeeded"), eq(new BigDecimal("240.00")), any(Instant.class)))
+                .thenReturn(1);
         when(orderRepository.save(order)).thenReturn(order);
 
         String rawJson = "{  \"data\" : { \"amount\": 240.00, \"order_id\": \"" + orderId

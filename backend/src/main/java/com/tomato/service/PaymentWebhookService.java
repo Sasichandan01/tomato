@@ -6,7 +6,6 @@ import com.tomato.dto.PaymentWebhookEvent;
 import com.tomato.dto.PaymentWebhookResponse;
 import com.tomato.entity.Order;
 import com.tomato.entity.OrderStatus;
-import com.tomato.entity.PaymentEvent;
 import com.tomato.exception.ApiException;
 import com.tomato.repository.OrderRepository;
 import com.tomato.repository.PaymentEventRepository;
@@ -114,8 +113,11 @@ public class PaymentWebhookService {
 
         BigDecimal storedAmount = amount.setScale(2, RoundingMode.UNNECESSARY);
         Instant now = Instant.now();
-        PaymentEvent paymentEvent = new PaymentEvent(eventId, orderId, eventType, storedAmount, now);
-        paymentEventRepository.saveAndFlush(paymentEvent);
+        // Atomic INSERT ... ON CONFLICT DO NOTHING avoids Spring Data save()/merge() turning duplicates into UPDATEs.
+        int inserted = paymentEventRepository.insertIfAbsent(eventId, orderId, eventType, storedAmount, now);
+        if (inserted == 0) {
+            throw new ApiException(HttpStatus.CONFLICT, "Duplicate payment event");
+        }
 
         order.markPaid();
         if (order.getStatus() == OrderStatus.PLACED) {
