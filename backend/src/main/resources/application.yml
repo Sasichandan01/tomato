@@ -36,3 +36,6 @@ app:
   payment:
     webhook-secret: ${PAYMENT_WEBHOOK_SECRET:}
     webhook-tolerance-seconds: ${PAYMENT_WEBHOOK_TOLERANCE_SECONDS:300}
+  rider:
+    offline-threshold-seconds: ${RIDER_OFFLINE_THRESHOLD_SECONDS:60}
+    default-search-radius-km: ${RIDER_DEFAULT_SEARCH_RADIUS_KM:5}
