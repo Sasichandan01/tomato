@@ -1,6 +1,7 @@
 package com.tomato.service;
 
 import com.tomato.dto.NearbyRider;
+import com.tomato.dto.SurgeStatusResponse;
 import com.tomato.entity.DeliveryOffer;
 import com.tomato.entity.DeliveryOfferStatus;
 import com.tomato.entity.Order;
@@ -41,8 +42,8 @@ public class DispatchService {
     private final DeliveryOfferRepository deliveryOfferRepository;
     private final RiderLocationService riderLocationService;
     private final RouteBatchingService routeBatchingService;
+    private final SurgeEvaluator surgeEvaluator;
     private final TransactionOperations newTx;
-    private final double searchRadiusKm;
     private final int candidateLimit;
     private final Duration offerTtl;
     private final Clock clock;
@@ -55,8 +56,8 @@ public class DispatchService {
             DeliveryOfferRepository deliveryOfferRepository,
             RiderLocationService riderLocationService,
             RouteBatchingService routeBatchingService,
+            SurgeEvaluator surgeEvaluator,
             PlatformTransactionManager transactionManager,
-            @Value("${app.rider.default-search-radius-km:5}") double searchRadiusKm,
             @Value("${app.dispatch.candidate-limit:50}") int candidateLimit,
             @Value("${app.dispatch.offer-ttl-seconds:30}") long offerTtlSeconds) {
         this(
@@ -66,8 +67,8 @@ public class DispatchService {
                 deliveryOfferRepository,
                 riderLocationService,
                 routeBatchingService,
+                surgeEvaluator,
                 requiresNewTemplate(transactionManager),
-                searchRadiusKm,
                 candidateLimit,
                 offerTtlSeconds,
                 Clock.systemUTC());
@@ -80,8 +81,8 @@ public class DispatchService {
             DeliveryOfferRepository deliveryOfferRepository,
             RiderLocationService riderLocationService,
             RouteBatchingService routeBatchingService,
+            SurgeEvaluator surgeEvaluator,
             TransactionOperations newTx,
-            double searchRadiusKm,
             int candidateLimit,
             long offerTtlSeconds,
             Clock clock) {
@@ -94,8 +95,8 @@ public class DispatchService {
         this.deliveryOfferRepository = deliveryOfferRepository;
         this.riderLocationService = riderLocationService;
         this.routeBatchingService = routeBatchingService;
+        this.surgeEvaluator = surgeEvaluator;
         this.newTx = newTx;
-        this.searchRadiusKm = searchRadiusKm;
         this.candidateLimit = candidateLimit;
         this.offerTtl = Duration.ofSeconds(offerTtlSeconds);
         this.clock = clock;
@@ -116,14 +117,16 @@ public class DispatchService {
             return Optional.empty();
         }
 
+        SurgeStatusResponse surge = surgeEvaluator.evaluate(restaurant.getLat(), restaurant.getLng());
         List<NearbyRider> candidates = riderLocationService.findNearbyOnlineRiders(
                 restaurant.getLat(),
                 restaurant.getLng(),
-                searchRadiusKm,
+                surge.activeSearchRadiusKm(),
                 candidateLimit);
         if (candidates.isEmpty()) {
             return Optional.empty();
         }
+        candidates = surgeEvaluator.rankCandidates(candidates, surge.surging());
 
         Set<UUID> excludedRiders = new HashSet<>(deliveryOfferRepository.findPreviouslyFailedRiderIds(orderId));
         Set<UUID> unavailableRiders = new HashSet<>();

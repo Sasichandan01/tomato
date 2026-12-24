@@ -54,6 +54,13 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
             """)
     int assignRiderIfReady(@Param("orderId") UUID orderId, @Param("riderId") UUID riderId);
 
+    @Query("""
+            SELECT COUNT(o) FROM Order o
+            WHERE o.status = com.tomato.entity.OrderStatus.READY
+              AND o.riderId IS NULL
+            """)
+    long countUnassignedReadyOrders();
+
     @Query(value = """
             SELECT o.id FROM orders o
             WHERE o.status = 'READY'
