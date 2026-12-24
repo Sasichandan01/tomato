@@ -3,6 +3,7 @@ package com.tomato.config;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tomato.dto.ErrorResponse;
 import com.tomato.security.JwtAuthenticationFilter;
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import org.springframework.context.annotation.Bean;
@@ -45,6 +46,7 @@ public class SecurityConfig {
                         .accessDeniedHandler((request, response, accessDeniedException) ->
                                 writeError(response, HttpStatus.FORBIDDEN, "Access denied", request.getRequestURI())))
                 .authorizeHttpRequests(auth -> auth
+                        .dispatcherTypeMatchers(DispatcherType.ASYNC).permitAll()
                         .requestMatchers(
                                 "/health",
                                 "/auth/register",

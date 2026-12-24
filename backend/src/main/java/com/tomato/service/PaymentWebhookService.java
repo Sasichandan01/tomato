@@ -6,6 +6,7 @@ import com.tomato.dto.PaymentWebhookEvent;
 import com.tomato.dto.PaymentWebhookResponse;
 import com.tomato.entity.Order;
 import com.tomato.entity.OrderStatus;
+import com.tomato.event.OrderTrackingChangedEvent;
 import com.tomato.exception.ApiException;
 import com.tomato.repository.OrderRepository;
 import com.tomato.repository.PaymentEventRepository;
@@ -15,6 +16,7 @@ import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -32,6 +34,7 @@ public class PaymentWebhookService {
     private final PaymentEventRepository paymentEventRepository;
     private final OrderRepository orderRepository;
     private final ObjectMapper objectMapper;
+    private final ApplicationEventPublisher eventPublisher;
     private final TransactionOperations newTx;
 
     @Autowired
@@ -40,12 +43,14 @@ public class PaymentWebhookService {
             PaymentEventRepository paymentEventRepository,
             OrderRepository orderRepository,
             ObjectMapper objectMapper,
+            ApplicationEventPublisher eventPublisher,
             PlatformTransactionManager transactionManager) {
         this(
                 signatureVerifier,
                 paymentEventRepository,
                 orderRepository,
                 objectMapper,
+                eventPublisher,
                 requiresNewTemplate(transactionManager));
     }
 
@@ -55,10 +60,21 @@ public class PaymentWebhookService {
             OrderRepository orderRepository,
             ObjectMapper objectMapper,
             TransactionOperations newTx) {
+        this(signatureVerifier, paymentEventRepository, orderRepository, objectMapper, event -> {}, newTx);
+    }
+
+    PaymentWebhookService(
+            WebhookSignatureVerifier signatureVerifier,
+            PaymentEventRepository paymentEventRepository,
+            OrderRepository orderRepository,
+            ObjectMapper objectMapper,
+            ApplicationEventPublisher eventPublisher,
+            TransactionOperations newTx) {
         this.signatureVerifier = signatureVerifier;
         this.paymentEventRepository = paymentEventRepository;
         this.orderRepository = orderRepository;
         this.objectMapper = objectMapper;
+        this.eventPublisher = eventPublisher;
         this.newTx = newTx;
     }
 
@@ -124,6 +140,12 @@ public class PaymentWebhookService {
             order.applyStatus(OrderStatus.ACCEPTED, now);
         }
         orderRepository.save(order);
+        eventPublisher.publishEvent(new OrderTrackingChangedEvent(
+                order.getId(),
+                order.getStatus(),
+                order.getPaymentStatus(),
+                order.getRiderId(),
+                now));
 
         return new PaymentWebhookResponse(
                 "processed",

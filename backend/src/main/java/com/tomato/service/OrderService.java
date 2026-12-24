@@ -11,6 +11,7 @@ import com.tomato.entity.OrderItem;
 import com.tomato.entity.OrderStatus;
 import com.tomato.entity.Role;
 import com.tomato.event.OrderReadyEvent;
+import com.tomato.event.OrderTrackingChangedEvent;
 import com.tomato.exception.ApiException;
 import com.tomato.repository.OrderRepository;
 import com.tomato.repository.RestaurantRepository;
@@ -149,9 +150,16 @@ public class OrderService {
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Order not found"));
 
         orderStateMachine.validateTransition(order, targetStatus, actor);
-        order.applyStatus(targetStatus, Instant.now());
+        Instant now = Instant.now();
+        order.applyStatus(targetStatus, now);
         Order saved = orderRepository.save(order);
 
+        eventPublisher.publishEvent(new OrderTrackingChangedEvent(
+                saved.getId(),
+                saved.getStatus(),
+                saved.getPaymentStatus(),
+                saved.getRiderId(),
+                now));
         if (targetStatus == OrderStatus.READY) {
             eventPublisher.publishEvent(new OrderReadyEvent(saved.getId()));
         }

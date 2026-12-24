@@ -22,6 +22,7 @@ import com.tomato.entity.OrderStatus;
 import com.tomato.entity.PaymentStatus;
 import com.tomato.entity.Role;
 import com.tomato.event.OrderReadyEvent;
+import com.tomato.event.OrderTrackingChangedEvent;
 import com.tomato.exception.ApiException;
 import com.tomato.repository.OrderRepository;
 import com.tomato.repository.RestaurantRepository;
@@ -267,13 +268,19 @@ class OrderServiceIdempotencyTest {
         assertEquals(OrderStatus.READY, response.status());
         assertNotNull(response.readyAt());
 
-        ArgumentCaptor<OrderReadyEvent> captor = ArgumentCaptor.forClass(OrderReadyEvent.class);
-        verify(eventPublisher).publishEvent(captor.capture());
-        assertEquals(order.getId(), captor.getValue().orderId());
+        ArgumentCaptor<OrderReadyEvent> readyCaptor = ArgumentCaptor.forClass(OrderReadyEvent.class);
+        verify(eventPublisher).publishEvent(readyCaptor.capture());
+        assertEquals(order.getId(), readyCaptor.getValue().orderId());
+
+        ArgumentCaptor<OrderTrackingChangedEvent> trackingCaptor = ArgumentCaptor.forClass(OrderTrackingChangedEvent.class);
+        verify(eventPublisher).publishEvent(trackingCaptor.capture());
+        assertEquals(order.getId(), trackingCaptor.getValue().orderId());
+        assertEquals(OrderStatus.READY, trackingCaptor.getValue().status());
+        assertEquals(PaymentStatus.PAID, trackingCaptor.getValue().paymentStatus());
     }
 
     @Test
-    void transitioningToAcceptedDoesNotPublishOrderReadyEvent() {
+    void transitioningToAcceptedPublishesTrackingEventButNotOrderReadyEvent() {
         Order order = new Order(
                 UUID.randomUUID(),
                 customer.id(),
@@ -294,7 +301,10 @@ class OrderServiceIdempotencyTest {
 
         assertEquals(OrderStatus.ACCEPTED, response.status());
         assertNotNull(response.acceptedAt());
-        verify(eventPublisher, never()).publishEvent(any());
+        verify(eventPublisher, never()).publishEvent(any(OrderReadyEvent.class));
+        ArgumentCaptor<OrderTrackingChangedEvent> trackingCaptor = ArgumentCaptor.forClass(OrderTrackingChangedEvent.class);
+        verify(eventPublisher).publishEvent(trackingCaptor.capture());
+        assertEquals(OrderStatus.ACCEPTED, trackingCaptor.getValue().status());
     }
 
     @Test

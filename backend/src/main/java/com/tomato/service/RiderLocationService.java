@@ -34,6 +34,7 @@ public class RiderLocationService {
 
     private final StringRedisTemplate redisTemplate;
     private final RiderRepository riderRepository;
+    private final TrackingEventPublisher trackingEventPublisher;
     private final long offlineThresholdMillis;
     private final Clock clock;
 
@@ -41,8 +42,9 @@ public class RiderLocationService {
     public RiderLocationService(
             StringRedisTemplate redisTemplate,
             RiderRepository riderRepository,
+            TrackingEventPublisher trackingEventPublisher,
             @Value("${app.rider.offline-threshold-seconds:60}") long offlineThresholdSeconds) {
-        this(redisTemplate, riderRepository, offlineThresholdSeconds, Clock.systemUTC());
+        this(redisTemplate, riderRepository, trackingEventPublisher, offlineThresholdSeconds, Clock.systemUTC());
     }
 
     RiderLocationService(
@@ -50,11 +52,21 @@ public class RiderLocationService {
             RiderRepository riderRepository,
             long offlineThresholdSeconds,
             Clock clock) {
+        this(redisTemplate, riderRepository, null, offlineThresholdSeconds, clock);
+    }
+
+    RiderLocationService(
+            StringRedisTemplate redisTemplate,
+            RiderRepository riderRepository,
+            TrackingEventPublisher trackingEventPublisher,
+            long offlineThresholdSeconds,
+            Clock clock) {
         if (offlineThresholdSeconds <= 0) {
             throw new IllegalStateException("app.rider.offline-threshold-seconds must be positive");
         }
         this.redisTemplate = redisTemplate;
         this.riderRepository = riderRepository;
+        this.trackingEventPublisher = trackingEventPublisher;
         this.offlineThresholdMillis = offlineThresholdSeconds * 1000L;
         this.clock = clock;
     }
@@ -78,6 +90,10 @@ public class RiderLocationService {
         // Redis GEO expects longitude (x) first, latitude (y) second.
         redisTemplate.opsForGeo().add(GEO_KEY, new Point(lng, lat), member);
         redisTemplate.opsForHash().put(LAST_SEEN_KEY, member, Long.toString(now.toEpochMilli()));
+
+        if (trackingEventPublisher != null) {
+            trackingEventPublisher.publishRiderLocation(riderId, lat, lng, now);
+        }
 
         return new RiderLocationResponse(riderId, lat, lng, now);
     }

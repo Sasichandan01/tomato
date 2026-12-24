@@ -49,3 +49,7 @@ app:
     poll-interval-ms: ${DISPATCH_POLL_INTERVAL_MS:500}
     candidate-limit: ${DISPATCH_CANDIDATE_LIMIT:50}
     batch-size: ${DISPATCH_BATCH_SIZE:20}
+  tracking:
+    average-speed-kmh: ${TRACKING_AVERAGE_SPEED_KMH:25}
+    sse-timeout-ms: ${TRACKING_SSE_TIMEOUT_MS:300000}
+    heartbeat-interval-ms: ${TRACKING_HEARTBEAT_INTERVAL_MS:15000}

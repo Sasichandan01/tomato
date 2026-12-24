@@ -8,6 +8,7 @@ import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
@@ -38,7 +39,9 @@ public class GlobalExceptionHandler {
         }
         ErrorResponse body = ErrorResponse.of(
                 HttpStatus.BAD_REQUEST, "Validation failed", request.getRequestURI(), fieldErrors);
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(body);
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(body);
     }
 
     @ExceptionHandler(ConstraintViolationException.class)
@@ -49,7 +52,9 @@ public class GlobalExceptionHandler {
                 fieldErrors.putIfAbsent(v.getPropertyPath().toString(), v.getMessage()));
         ErrorResponse body = ErrorResponse.of(
                 HttpStatus.BAD_REQUEST, "Validation failed", request.getRequestURI(), fieldErrors);
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(body);
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(body);
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
@@ -94,6 +99,8 @@ public class GlobalExceptionHandler {
     }
 
     private ResponseEntity<ErrorResponse> build(HttpStatus status, String message, String path) {
-        return ResponseEntity.status(status).body(ErrorResponse.of(status, message, path));
+        return ResponseEntity.status(status)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(ErrorResponse.of(status, message, path));
     }
 }

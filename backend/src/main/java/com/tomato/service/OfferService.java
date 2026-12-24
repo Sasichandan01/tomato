@@ -5,8 +5,11 @@ import com.tomato.dto.OfferItemResponse;
 import com.tomato.dto.RiderOffersResponse;
 import com.tomato.entity.DeliveryOffer;
 import com.tomato.entity.DeliveryOfferStatus;
+import com.tomato.entity.OrderStatus;
+import com.tomato.entity.PaymentStatus;
 import com.tomato.entity.Rider;
 import com.tomato.entity.Role;
+import com.tomato.event.OrderTrackingChangedEvent;
 import com.tomato.exception.ApiException;
 import com.tomato.repository.DeliveryOfferRepository;
 import com.tomato.repository.OrderRepository;
@@ -17,6 +20,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -27,14 +31,16 @@ public class OfferService {
     private final DeliveryOfferRepository deliveryOfferRepository;
     private final OrderRepository orderRepository;
     private final RiderRepository riderRepository;
+    private final ApplicationEventPublisher eventPublisher;
     private final Clock clock;
 
     @Autowired
     public OfferService(
             DeliveryOfferRepository deliveryOfferRepository,
             OrderRepository orderRepository,
-            RiderRepository riderRepository) {
-        this(deliveryOfferRepository, orderRepository, riderRepository, Clock.systemUTC());
+            RiderRepository riderRepository,
+            ApplicationEventPublisher eventPublisher) {
+        this(deliveryOfferRepository, orderRepository, riderRepository, eventPublisher, Clock.systemUTC());
     }
 
     OfferService(
@@ -42,9 +48,19 @@ public class OfferService {
             OrderRepository orderRepository,
             RiderRepository riderRepository,
             Clock clock) {
+        this(deliveryOfferRepository, orderRepository, riderRepository, event -> {}, clock);
+    }
+
+    OfferService(
+            DeliveryOfferRepository deliveryOfferRepository,
+            OrderRepository orderRepository,
+            RiderRepository riderRepository,
+            ApplicationEventPublisher eventPublisher,
+            Clock clock) {
         this.deliveryOfferRepository = deliveryOfferRepository;
         this.orderRepository = orderRepository;
         this.riderRepository = riderRepository;
+        this.eventPublisher = eventPublisher;
         this.clock = clock;
     }
 
@@ -89,6 +105,10 @@ public class OfferService {
         if (activeOrders > rider.getCapacity()) {
             throw new ApiException(HttpStatus.CONFLICT, "Rider capacity exceeded");
         }
+
+        // READY orders are guaranteed PAID by OrderStateMachine.
+        eventPublisher.publishEvent(new OrderTrackingChangedEvent(
+                offer.getOrderId(), OrderStatus.READY, PaymentStatus.PAID, riderId, now));
 
         return new AcceptOfferResponse(offerId, offer.getOrderId(), riderId, DeliveryOfferStatus.ACCEPTED);
     }
