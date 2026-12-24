@@ -52,7 +52,13 @@ public class SecurityConfig {
                                 "/auth/register",
                                 "/auth/login",
                                 "/api/payments/webhook",
-                                "/api/eval/actors"
+                                "/api/eval/actors",
+                                "/docs",
+                                "/docs/**",
+                                "/swagger-ui.html",
+                                "/swagger-ui/**",
+                                "/v3/api-docs",
+                                "/v3/api-docs/**"
                         ).permitAll()
                         .anyRequest().authenticated())
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
