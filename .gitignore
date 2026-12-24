@@ -4,6 +4,8 @@ backend/target/
 *.jar
 *.war
 *.class
+__pycache__/
+*.pyc
 
 # Secrets and local environment
 .env
