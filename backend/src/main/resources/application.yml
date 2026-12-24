@@ -39,3 +39,13 @@ app:
   rider:
     offline-threshold-seconds: ${RIDER_OFFLINE_THRESHOLD_SECONDS:60}
     default-search-radius-km: ${RIDER_DEFAULT_SEARCH_RADIUS_KM:5}
+  dispatch:
+    enabled: ${DISPATCH_WORKER_ENABLED:true}
+    stream-key: ${DISPATCH_STREAM_KEY:dispatch:orders}
+    consumer-group: ${DISPATCH_CONSUMER_GROUP:dispatch-workers}
+    offer-ttl-seconds: ${DISPATCH_OFFER_TTL_SECONDS:30}
+    expiry-check-interval-ms: ${DISPATCH_EXPIRY_CHECK_INTERVAL_MS:1000}
+    requeue-interval-ms: ${DISPATCH_REQUEUE_INTERVAL_MS:5000}
+    poll-interval-ms: ${DISPATCH_POLL_INTERVAL_MS:500}
+    candidate-limit: ${DISPATCH_CANDIDATE_LIMIT:50}
+    batch-size: ${DISPATCH_BATCH_SIZE:20}

@@ -3,20 +3,27 @@ package com.tomato.controller;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.tomato.config.SecurityConfig;
+import com.tomato.dto.AcceptOfferResponse;
+import com.tomato.dto.OfferItemResponse;
 import com.tomato.dto.RiderLocationResponse;
+import com.tomato.dto.RiderOffersResponse;
+import com.tomato.entity.DeliveryOfferStatus;
 import com.tomato.entity.Role;
 import com.tomato.exception.ApiException;
 import com.tomato.exception.GlobalExceptionHandler;
 import com.tomato.security.AuthenticatedUser;
 import com.tomato.security.JwtAuthenticationFilter;
 import com.tomato.security.JwtService;
+import com.tomato.service.OfferService;
 import com.tomato.service.RiderLocationService;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -49,6 +56,9 @@ class RiderControllerTest {
 
     @MockitoBean
     private RiderLocationService riderLocationService;
+
+    @MockitoBean
+    private OfferService offerService;
 
     @Test
     void updateLocationRequiresAuthentication() throws Exception {
@@ -147,5 +157,84 @@ class RiderControllerTest {
                 .andExpect(jsonPath("$.lat").value(12.9716))
                 .andExpect(jsonPath("$.lng").value(77.5946))
                 .andExpect(jsonPath("$.updatedAt").value("2026-12-23T18:00:00Z"));
+    }
+
+    @Test
+    void getOffersRequiresAuthentication() throws Exception {
+        mockMvc.perform(get("/api/riders/" + UUID.randomUUID() + "/offers"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status").value(401));
+    }
+
+    @Test
+    void getOffersReturnsSnakeCaseContract() throws Exception {
+        UUID riderId = UUID.randomUUID();
+        UUID offerId = UUID.randomUUID();
+        UUID orderId = UUID.randomUUID();
+        String token = jwtService.generateToken(riderId, Role.RIDER);
+
+        when(offerService.getPendingOffers(eq(riderId), any(AuthenticatedUser.class)))
+                .thenReturn(new RiderOffersResponse(List.of(new OfferItemResponse(offerId, orderId))));
+
+        mockMvc.perform(get("/api/riders/" + riderId + "/offers")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.offers[0].offer_id").value(offerId.toString()))
+                .andExpect(jsonPath("$.offers[0].order_id").value(orderId.toString()));
+    }
+
+    @Test
+    void getOffersPropagates403ForWrongRider() throws Exception {
+        UUID targetRiderId = UUID.randomUUID();
+        String otherRiderToken = jwtService.generateToken(UUID.randomUUID(), Role.RIDER);
+
+        when(offerService.getPendingOffers(eq(targetRiderId), any(AuthenticatedUser.class)))
+                .thenThrow(new ApiException(HttpStatus.FORBIDDEN, "Only the rider or an admin can access these offers"));
+
+        mockMvc.perform(get("/api/riders/" + targetRiderId + "/offers")
+                        .header("Authorization", "Bearer " + otherRiderToken))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.status").value(403));
+    }
+
+    @Test
+    void acceptOfferRequiresAuthentication() throws Exception {
+        mockMvc.perform(post("/api/riders/" + UUID.randomUUID() + "/offers/" + UUID.randomUUID() + "/accept"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status").value(401));
+    }
+
+    @Test
+    void acceptOfferReturns200WithAcceptedOffer() throws Exception {
+        UUID riderId = UUID.randomUUID();
+        UUID offerId = UUID.randomUUID();
+        UUID orderId = UUID.randomUUID();
+        String token = jwtService.generateToken(riderId, Role.RIDER);
+
+        when(offerService.acceptOffer(eq(riderId), eq(offerId), any(AuthenticatedUser.class)))
+                .thenReturn(new AcceptOfferResponse(offerId, orderId, riderId, DeliveryOfferStatus.ACCEPTED));
+
+        mockMvc.perform(post("/api/riders/" + riderId + "/offers/" + offerId + "/accept")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.offer_id").value(offerId.toString()))
+                .andExpect(jsonPath("$.order_id").value(orderId.toString()))
+                .andExpect(jsonPath("$.rider_id").value(riderId.toString()))
+                .andExpect(jsonPath("$.status").value("ACCEPTED"));
+    }
+
+    @Test
+    void acceptOfferPropagates409WhenExpiredOrAlreadyAssigned() throws Exception {
+        UUID riderId = UUID.randomUUID();
+        UUID offerId = UUID.randomUUID();
+        String token = jwtService.generateToken(riderId, Role.RIDER);
+
+        when(offerService.acceptOffer(eq(riderId), eq(offerId), any(AuthenticatedUser.class)))
+                .thenThrow(new ApiException(HttpStatus.CONFLICT, "Offer is expired or no longer pending"));
+
+        mockMvc.perform(post("/api/riders/" + riderId + "/offers/" + offerId + "/accept")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.status").value(409));
     }
 }

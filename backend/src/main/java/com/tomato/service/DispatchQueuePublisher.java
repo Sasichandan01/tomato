@@ -1,0 +1,52 @@
+package com.tomato.service;
+
+import com.tomato.event.OrderReadyEvent;
+import java.util.Map;
+import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.connection.stream.MapRecord;
+import org.springframework.data.redis.connection.stream.StreamRecords;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
+
+@Component
+public class DispatchQueuePublisher {
+
+    public static final String ORDER_ID_FIELD = "order_id";
+
+    private static final Logger log = LoggerFactory.getLogger(DispatchQueuePublisher.class);
+
+    private final StringRedisTemplate redisTemplate;
+    private final String streamKey;
+
+    public DispatchQueuePublisher(
+            StringRedisTemplate redisTemplate,
+            @Value("${app.dispatch.stream-key:dispatch:orders}") String streamKey) {
+        this.redisTemplate = redisTemplate;
+        this.streamKey = streamKey;
+    }
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    public void onOrderReady(OrderReadyEvent event) {
+        enqueue(event.orderId());
+    }
+
+    public void enqueue(UUID orderId) {
+        if (orderId == null) {
+            return;
+        }
+        try {
+            MapRecord<String, String, String> record = StreamRecords
+                    .mapBacked(Map.of(ORDER_ID_FIELD, orderId.toString()))
+                    .withStreamKey(streamKey);
+            redisTemplate.opsForStream().add(record);
+        } catch (RuntimeException ex) {
+            // Postgres stays the source of truth; the scheduler re-queues READY orders if Redis is unreachable.
+            log.warn("Failed to enqueue order {} to stream {}: {}", orderId, streamKey, ex.getMessage());
+        }
+    }
+}
