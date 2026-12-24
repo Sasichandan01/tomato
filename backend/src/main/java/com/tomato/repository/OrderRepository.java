@@ -22,6 +22,28 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
             """)
     long countActiveOrdersByRiderId(@Param("riderId") UUID riderId);
 
+    @Query("""
+            SELECT o FROM Order o
+            WHERE o.riderId = :riderId
+              AND o.status IN (
+                  com.tomato.entity.OrderStatus.READY,
+                  com.tomato.entity.OrderStatus.PICKED_UP)
+            ORDER BY o.readyAt ASC NULLS LAST, o.createdAt ASC
+            """)
+    List<Order> findActiveOrdersByRiderId(@Param("riderId") UUID riderId);
+
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("""
+            UPDATE Order o
+            SET o.batchId = :batchId
+            WHERE o.id IN :orderIds
+              AND o.riderId = :riderId
+            """)
+    int assignBatchToOrders(
+            @Param("orderIds") List<UUID> orderIds,
+            @Param("riderId") UUID riderId,
+            @Param("batchId") UUID batchId);
+
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("""
             UPDATE Order o

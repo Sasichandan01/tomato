@@ -75,6 +75,7 @@ class OrderControllerTest {
                 customerId,
                 restaurantId,
                 null,
+                null,
                 status,
                 PaymentStatus.UNPAID,
                 new BigDecimal("240.00"),

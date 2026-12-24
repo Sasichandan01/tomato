@@ -31,6 +31,9 @@ public class Order {
     @Column(name = "rider_id")
     private UUID riderId;
 
+    @Column(name = "batch_id")
+    private UUID batchId;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
     private OrderStatus status;
@@ -127,6 +130,10 @@ public class Order {
         this.riderId = riderId;
     }
 
+    public void assignBatch(UUID batchId) {
+        this.batchId = batchId;
+    }
+
     public UUID getId() {
         return id;
     }
@@ -141,6 +148,10 @@ public class Order {
 
     public UUID getRiderId() {
         return riderId;
+    }
+
+    public UUID getBatchId() {
+        return batchId;
     }
 
     public OrderStatus getStatus() {

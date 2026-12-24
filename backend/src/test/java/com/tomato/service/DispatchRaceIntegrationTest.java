@@ -294,6 +294,53 @@ class DispatchRaceIntegrationTest {
         assertThat(riderId).isNotNull();
     }
 
+    @Test
+    void dispatchPrefersBatchableRiderAndAcceptSharesBatchId() {
+        UUID customerId = createUser(Role.CUSTOMER);
+        UUID restA = createRestaurant(BASE_LAT, BASE_LNG);
+        UUID restB = createRestaurant(BASE_LAT + 0.001, BASE_LNG); // ~0.11 km from restA
+        UUID closerIdleRider = createRider(2, BASE_LAT + 0.0005, BASE_LNG);
+        UUID batchableRider = createRider(2, BASE_LAT + 0.004, BASE_LNG);
+
+        UUID order1Id = createReadyOrder(customerId, restA, BASE_LAT + 0.01, BASE_LNG + 0.01);
+        UUID order2Id = createReadyOrder(customerId, restB, BASE_LAT + 0.012, BASE_LNG + 0.011);
+
+        // Manually assign order1 to batchableRider so they have 1 compatible active order.
+        jdbcTemplate.update("UPDATE orders SET rider_id = ? WHERE id = ?", batchableRider, order1Id);
+
+        DeliveryOffer offer = dispatchService.dispatchOrder(order2Id).orElseThrow();
+        assertThat(offer.getRiderId()).isEqualTo(batchableRider);
+        assertThat(offer.getRiderId()).isNotEqualTo(closerIdleRider);
+
+        offerService.acceptOffer(batchableRider, offer.getId(), new AuthenticatedUser(batchableRider, Role.RIDER));
+
+        Order order1 = orderRepository.findById(order1Id).orElseThrow();
+        Order order2 = orderRepository.findById(order2Id).orElseThrow();
+        assertThat(order1.getBatchId()).isNotNull();
+        assertThat(order2.getBatchId()).isEqualTo(order1.getBatchId());
+        assertThat(orderRepository.countActiveOrdersByRiderId(batchableRider)).isEqualTo(2);
+    }
+
+    @Test
+    void incompatibleOrderFallsBackToNearestIdleRiderAndStaysUnbatched() {
+        UUID customerId = createUser(Role.CUSTOMER);
+        UUID restA = createRestaurant(BASE_LAT, BASE_LNG);
+        UUID closerIdleRider = createRider(2, BASE_LAT + 0.0005, BASE_LNG);
+        UUID busyRider = createRider(2, BASE_LAT + 0.004, BASE_LNG);
+
+        UUID order1Id = createReadyOrder(customerId, restA, BASE_LAT + 0.01, BASE_LNG + 0.01);
+        UUID farOrderId = createReadyOrder(customerId, restA, BASE_LAT + 0.04, BASE_LNG + 0.01); // > 3 km dropoff gap
+        jdbcTemplate.update("UPDATE orders SET rider_id = ? WHERE id = ?", busyRider, order1Id);
+
+        DeliveryOffer offer = dispatchService.dispatchOrder(farOrderId).orElseThrow();
+        assertThat(offer.getRiderId()).isEqualTo(closerIdleRider);
+
+        offerService.acceptOffer(closerIdleRider, offer.getId(), new AuthenticatedUser(closerIdleRider, Role.RIDER));
+
+        assertThat(orderRepository.findById(order1Id).orElseThrow().getBatchId()).isNull();
+        assertThat(orderRepository.findById(farOrderId).orElseThrow().getBatchId()).isNull();
+    }
+
     private Callable<Void> acceptTask(
             UUID riderId,
             UUID offerId,
@@ -367,6 +414,10 @@ class DispatchRaceIntegrationTest {
     }
 
     private UUID createReadyOrder(UUID customerId, UUID restaurantId) {
+        return createReadyOrder(customerId, restaurantId, BASE_LAT + 0.01, BASE_LNG + 0.01);
+    }
+
+    private UUID createReadyOrder(UUID customerId, UUID restaurantId, double deliveryLat, double deliveryLng) {
         UUID orderId = UUID.randomUUID();
         Instant now = Instant.now();
         Order order = new Order(
@@ -374,8 +425,8 @@ class DispatchRaceIntegrationTest {
                 customerId,
                 restaurantId,
                 new BigDecimal("250.00"),
-                BASE_LAT + 0.01,
-                BASE_LNG + 0.01,
+                deliveryLat,
+                deliveryLng,
                 "key-" + orderId,
                 "hash-" + orderId,
                 now);

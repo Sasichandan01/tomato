@@ -57,6 +57,8 @@ app:
     poll-interval-ms: ${DISPATCH_POLL_INTERVAL_MS:500}
     candidate-limit: ${DISPATCH_CANDIDATE_LIMIT:50}
     batch-size: ${DISPATCH_BATCH_SIZE:20}
+    batch-pickup-radius-km: ${DISPATCH_BATCH_PICKUP_RADIUS_KM:0.5}
+    batch-dropoff-radius-km: ${DISPATCH_BATCH_DROPOFF_RADIUS_KM:1.5}
   tracking:
     average-speed-kmh: ${TRACKING_AVERAGE_SPEED_KMH:25}
     sse-timeout-ms: ${TRACKING_SSE_TIMEOUT_MS:300000}

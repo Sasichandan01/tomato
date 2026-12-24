@@ -40,6 +40,7 @@ public class DispatchService {
     private final RiderRepository riderRepository;
     private final DeliveryOfferRepository deliveryOfferRepository;
     private final RiderLocationService riderLocationService;
+    private final RouteBatchingService routeBatchingService;
     private final TransactionOperations newTx;
     private final double searchRadiusKm;
     private final int candidateLimit;
@@ -53,6 +54,7 @@ public class DispatchService {
             RiderRepository riderRepository,
             DeliveryOfferRepository deliveryOfferRepository,
             RiderLocationService riderLocationService,
+            RouteBatchingService routeBatchingService,
             PlatformTransactionManager transactionManager,
             @Value("${app.rider.default-search-radius-km:5}") double searchRadiusKm,
             @Value("${app.dispatch.candidate-limit:50}") int candidateLimit,
@@ -63,6 +65,7 @@ public class DispatchService {
                 riderRepository,
                 deliveryOfferRepository,
                 riderLocationService,
+                routeBatchingService,
                 requiresNewTemplate(transactionManager),
                 searchRadiusKm,
                 candidateLimit,
@@ -76,6 +79,7 @@ public class DispatchService {
             RiderRepository riderRepository,
             DeliveryOfferRepository deliveryOfferRepository,
             RiderLocationService riderLocationService,
+            RouteBatchingService routeBatchingService,
             TransactionOperations newTx,
             double searchRadiusKm,
             int candidateLimit,
@@ -89,6 +93,7 @@ public class DispatchService {
         this.riderRepository = riderRepository;
         this.deliveryOfferRepository = deliveryOfferRepository;
         this.riderLocationService = riderLocationService;
+        this.routeBatchingService = routeBatchingService;
         this.newTx = newTx;
         this.searchRadiusKm = searchRadiusKm;
         this.candidateLimit = candidateLimit;
@@ -121,11 +126,31 @@ public class DispatchService {
         }
 
         Set<UUID> excludedRiders = new HashSet<>(deliveryOfferRepository.findPreviouslyFailedRiderIds(orderId));
+        Set<UUID> unavailableRiders = new HashSet<>();
+
+        // Pass 1: prefer the nearest eligible rider who already has 1 compatible active order (route batching).
         for (NearbyRider candidate : candidates) {
             if (excludedRiders.contains(candidate.riderId())) {
                 continue;
             }
-            AttemptResult result = tryCreateOffer(orderId, candidate.riderId());
+            AttemptResult result = tryCreateOffer(orderId, candidate.riderId(), restaurant, true);
+            if (result.offer() != null) {
+                return Optional.of(result.offer());
+            }
+            if (result.stop()) {
+                return Optional.empty();
+            }
+            if (result.unavailable()) {
+                unavailableRiders.add(candidate.riderId());
+            }
+        }
+
+        // Pass 2: fall back to the nearest eligible rider in distance order.
+        for (NearbyRider candidate : candidates) {
+            if (excludedRiders.contains(candidate.riderId()) || unavailableRiders.contains(candidate.riderId())) {
+                continue;
+            }
+            AttemptResult result = tryCreateOffer(orderId, candidate.riderId(), restaurant, false);
             if (result.offer() != null) {
                 return Optional.of(result.offer());
             }
@@ -136,9 +161,14 @@ public class DispatchService {
         return Optional.empty();
     }
 
-    private AttemptResult tryCreateOffer(UUID orderId, UUID riderId) {
+    private AttemptResult tryCreateOffer(
+            UUID orderId,
+            UUID riderId,
+            Restaurant restaurant,
+            boolean requireBatchMatch) {
         try {
-            AttemptResult result = newTx.execute(status -> createOfferInTx(orderId, riderId));
+            AttemptResult result = newTx.execute(
+                    status -> createOfferInTx(orderId, riderId, restaurant, requireBatchMatch));
             return result != null ? result : AttemptResult.TRY_NEXT;
         } catch (DataIntegrityViolationException ex) {
             // Another worker already inserted a PENDING offer for this order (partial unique index).
@@ -147,11 +177,15 @@ public class DispatchService {
         }
     }
 
-    private AttemptResult createOfferInTx(UUID orderId, UUID riderId) {
+    private AttemptResult createOfferInTx(
+            UUID orderId,
+            UUID riderId,
+            Restaurant restaurant,
+            boolean requireBatchMatch) {
         // Lock rider first (same lock order as acceptOffer: rider -> delivery_offers -> orders) to prevent deadlocks.
         Optional<Rider> lockedRider = riderRepository.findByIdForUpdate(riderId);
         if (lockedRider.isEmpty()) {
-            return AttemptResult.TRY_NEXT;
+            return AttemptResult.UNAVAILABLE;
         }
 
         Rider rider = lockedRider.get();
@@ -159,7 +193,7 @@ public class DispatchService {
         long activeOrders = orderRepository.countActiveOrdersByRiderId(riderId);
         long pendingOffers = deliveryOfferRepository.countActivePendingOffersByRider(riderId, now);
         if (activeOrders + pendingOffers >= rider.getCapacity()) {
-            return AttemptResult.TRY_NEXT;
+            return AttemptResult.UNAVAILABLE;
         }
 
         Order order = orderRepository.findById(orderId).orElse(null);
@@ -168,6 +202,10 @@ public class DispatchService {
         }
         if (deliveryOfferRepository.existsByOrderIdAndStatus(orderId, DeliveryOfferStatus.PENDING)) {
             return AttemptResult.STOP_ORDER;
+        }
+
+        if (requireBatchMatch && routeBatchingService.findCompatiblePartnerForDispatch(order, restaurant, rider).isEmpty()) {
+            return AttemptResult.TRY_NEXT;
         }
 
         DeliveryOffer offer = new DeliveryOffer(
@@ -187,12 +225,13 @@ public class DispatchService {
         return template;
     }
 
-    private record AttemptResult(DeliveryOffer offer, boolean stop) {
-        static final AttemptResult TRY_NEXT = new AttemptResult(null, false);
-        static final AttemptResult STOP_ORDER = new AttemptResult(null, true);
+    private record AttemptResult(DeliveryOffer offer, boolean stop, boolean unavailable) {
+        static final AttemptResult TRY_NEXT = new AttemptResult(null, false, false);
+        static final AttemptResult UNAVAILABLE = new AttemptResult(null, false, true);
+        static final AttemptResult STOP_ORDER = new AttemptResult(null, true, false);
 
         static AttemptResult created(DeliveryOffer offer) {
-            return new AttemptResult(offer, true);
+            return new AttemptResult(offer, true, false);
         }
     }
 }

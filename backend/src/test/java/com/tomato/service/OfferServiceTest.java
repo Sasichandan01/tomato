@@ -13,13 +13,18 @@ import com.tomato.dto.AcceptOfferResponse;
 import com.tomato.dto.RiderOffersResponse;
 import com.tomato.entity.DeliveryOffer;
 import com.tomato.entity.DeliveryOfferStatus;
+import com.tomato.entity.Order;
+import com.tomato.entity.OrderStatus;
+import com.tomato.entity.Restaurant;
 import com.tomato.entity.Rider;
 import com.tomato.entity.Role;
 import com.tomato.exception.ApiException;
 import com.tomato.repository.DeliveryOfferRepository;
 import com.tomato.repository.OrderRepository;
+import com.tomato.repository.RestaurantRepository;
 import com.tomato.repository.RiderRepository;
 import com.tomato.security.AuthenticatedUser;
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -37,6 +42,8 @@ class OfferServiceTest {
     private DeliveryOfferRepository deliveryOfferRepository;
     private OrderRepository orderRepository;
     private RiderRepository riderRepository;
+    private RestaurantRepository restaurantRepository;
+    private RouteBatchingService routeBatchingService;
     private OfferService offerService;
 
     @BeforeEach
@@ -44,10 +51,14 @@ class OfferServiceTest {
         deliveryOfferRepository = mock(DeliveryOfferRepository.class);
         orderRepository = mock(OrderRepository.class);
         riderRepository = mock(RiderRepository.class);
+        restaurantRepository = mock(RestaurantRepository.class);
+        routeBatchingService = mock(RouteBatchingService.class);
         offerService = new OfferService(
                 deliveryOfferRepository,
                 orderRepository,
                 riderRepository,
+                restaurantRepository,
+                routeBatchingService,
                 Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
@@ -156,5 +167,70 @@ class OfferServiceTest {
         assertThat(response.orderId()).isEqualTo(orderId);
         assertThat(response.riderId()).isEqualTo(riderId);
         assertThat(response.status()).isEqualTo(DeliveryOfferStatus.ACCEPTED);
+    }
+
+    @Test
+    void acceptOfferAssignsSharedBatchIdWhenSecondOrderIsCompatible() {
+        UUID riderId = UUID.randomUUID();
+        UUID offerId = UUID.randomUUID();
+        UUID order1Id = UUID.randomUUID();
+        UUID order2Id = UUID.randomUUID();
+        UUID restaurantId = UUID.randomUUID();
+        Rider rider = new Rider(riderId, 2, NOW);
+        DeliveryOffer offer = new DeliveryOffer(
+                offerId, order2Id, riderId, DeliveryOfferStatus.PENDING, NOW.plusSeconds(30), NOW);
+        Order order1 = new Order(
+                order1Id, UUID.randomUUID(), restaurantId, new BigDecimal("200.00"),
+                12.98, 77.60, "k1", "h1", NOW);
+        order1.applyStatus(OrderStatus.READY, NOW);
+        Order order2 = new Order(
+                order2Id, UUID.randomUUID(), restaurantId, new BigDecimal("250.00"),
+                12.981, 77.601, "k2", "h2", NOW);
+        order2.applyStatus(OrderStatus.READY, NOW);
+        Restaurant restaurant = new Restaurant(restaurantId, "Test Kitchen", 12.9716, 77.5946);
+
+        when(deliveryOfferRepository.findById(offerId)).thenReturn(Optional.of(offer));
+        when(riderRepository.findByIdForUpdate(riderId)).thenReturn(Optional.of(rider));
+        when(deliveryOfferRepository.acceptOfferIfPending(offerId, riderId, NOW)).thenReturn(1);
+        when(orderRepository.assignRiderIfReady(order2Id, riderId)).thenReturn(1);
+        when(orderRepository.countActiveOrdersByRiderId(riderId)).thenReturn(2L);
+        when(orderRepository.findById(order2Id)).thenReturn(Optional.of(order2));
+        when(restaurantRepository.findById(restaurantId)).thenReturn(Optional.of(restaurant));
+        when(routeBatchingService.findCompatiblePartnerForAccept(order2, restaurant, rider))
+                .thenReturn(Optional.of(order1));
+
+        offerService.acceptOffer(riderId, offerId, new AuthenticatedUser(riderId, Role.RIDER));
+
+        verify(orderRepository).assignBatchToOrders(eq(List.of(order1Id, order2Id)), eq(riderId), any(UUID.class));
+    }
+
+    @Test
+    void acceptOfferDoesNotAssignBatchWhenSecondOrderIsIncompatible() {
+        UUID riderId = UUID.randomUUID();
+        UUID offerId = UUID.randomUUID();
+        UUID order2Id = UUID.randomUUID();
+        UUID restaurantId = UUID.randomUUID();
+        Rider rider = new Rider(riderId, 2, NOW);
+        DeliveryOffer offer = new DeliveryOffer(
+                offerId, order2Id, riderId, DeliveryOfferStatus.PENDING, NOW.plusSeconds(30), NOW);
+        Order order2 = new Order(
+                order2Id, UUID.randomUUID(), restaurantId, new BigDecimal("250.00"),
+                12.981, 77.601, "k2", "h2", NOW);
+        order2.applyStatus(OrderStatus.READY, NOW);
+        Restaurant restaurant = new Restaurant(restaurantId, "Test Kitchen", 12.9716, 77.5946);
+
+        when(deliveryOfferRepository.findById(offerId)).thenReturn(Optional.of(offer));
+        when(riderRepository.findByIdForUpdate(riderId)).thenReturn(Optional.of(rider));
+        when(deliveryOfferRepository.acceptOfferIfPending(offerId, riderId, NOW)).thenReturn(1);
+        when(orderRepository.assignRiderIfReady(order2Id, riderId)).thenReturn(1);
+        when(orderRepository.countActiveOrdersByRiderId(riderId)).thenReturn(2L);
+        when(orderRepository.findById(order2Id)).thenReturn(Optional.of(order2));
+        when(restaurantRepository.findById(restaurantId)).thenReturn(Optional.of(restaurant));
+        when(routeBatchingService.findCompatiblePartnerForAccept(order2, restaurant, rider))
+                .thenReturn(Optional.empty());
+
+        offerService.acceptOffer(riderId, offerId, new AuthenticatedUser(riderId, Role.RIDER));
+
+        verify(orderRepository, never()).assignBatchToOrders(any(), any(), any());
     }
 }

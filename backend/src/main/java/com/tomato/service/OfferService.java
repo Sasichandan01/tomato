@@ -5,14 +5,17 @@ import com.tomato.dto.OfferItemResponse;
 import com.tomato.dto.RiderOffersResponse;
 import com.tomato.entity.DeliveryOffer;
 import com.tomato.entity.DeliveryOfferStatus;
+import com.tomato.entity.Order;
 import com.tomato.entity.OrderStatus;
 import com.tomato.entity.PaymentStatus;
+import com.tomato.entity.Restaurant;
 import com.tomato.entity.Rider;
 import com.tomato.entity.Role;
 import com.tomato.event.OrderTrackingChangedEvent;
 import com.tomato.exception.ApiException;
 import com.tomato.repository.DeliveryOfferRepository;
 import com.tomato.repository.OrderRepository;
+import com.tomato.repository.RestaurantRepository;
 import com.tomato.repository.RiderRepository;
 import com.tomato.security.AuthenticatedUser;
 import java.time.Clock;
@@ -31,6 +34,8 @@ public class OfferService {
     private final DeliveryOfferRepository deliveryOfferRepository;
     private final OrderRepository orderRepository;
     private final RiderRepository riderRepository;
+    private final RestaurantRepository restaurantRepository;
+    private final RouteBatchingService routeBatchingService;
     private final ApplicationEventPublisher eventPublisher;
     private final Clock clock;
 
@@ -39,27 +44,49 @@ public class OfferService {
             DeliveryOfferRepository deliveryOfferRepository,
             OrderRepository orderRepository,
             RiderRepository riderRepository,
+            RestaurantRepository restaurantRepository,
+            RouteBatchingService routeBatchingService,
             ApplicationEventPublisher eventPublisher) {
-        this(deliveryOfferRepository, orderRepository, riderRepository, eventPublisher, Clock.systemUTC());
+        this(
+                deliveryOfferRepository,
+                orderRepository,
+                riderRepository,
+                restaurantRepository,
+                routeBatchingService,
+                eventPublisher,
+                Clock.systemUTC());
     }
 
     OfferService(
             DeliveryOfferRepository deliveryOfferRepository,
             OrderRepository orderRepository,
             RiderRepository riderRepository,
+            RestaurantRepository restaurantRepository,
+            RouteBatchingService routeBatchingService,
             Clock clock) {
-        this(deliveryOfferRepository, orderRepository, riderRepository, event -> {}, clock);
+        this(
+                deliveryOfferRepository,
+                orderRepository,
+                riderRepository,
+                restaurantRepository,
+                routeBatchingService,
+                event -> {},
+                clock);
     }
 
     OfferService(
             DeliveryOfferRepository deliveryOfferRepository,
             OrderRepository orderRepository,
             RiderRepository riderRepository,
+            RestaurantRepository restaurantRepository,
+            RouteBatchingService routeBatchingService,
             ApplicationEventPublisher eventPublisher,
             Clock clock) {
         this.deliveryOfferRepository = deliveryOfferRepository;
         this.orderRepository = orderRepository;
         this.riderRepository = riderRepository;
+        this.restaurantRepository = restaurantRepository;
+        this.routeBatchingService = routeBatchingService;
         this.eventPublisher = eventPublisher;
         this.clock = clock;
     }
@@ -106,11 +133,34 @@ public class OfferService {
             throw new ApiException(HttpStatus.CONFLICT, "Rider capacity exceeded");
         }
 
+        if (activeOrders == 2 && rider.getCapacity() >= 2) {
+            assignBatchIfCompatible(offer.getOrderId(), rider);
+        }
+
         // READY orders are guaranteed PAID by OrderStateMachine.
         eventPublisher.publishEvent(new OrderTrackingChangedEvent(
                 offer.getOrderId(), OrderStatus.READY, PaymentStatus.PAID, riderId, now));
 
         return new AcceptOfferResponse(offerId, offer.getOrderId(), riderId, DeliveryOfferStatus.ACCEPTED);
+    }
+
+    private void assignBatchIfCompatible(UUID acceptedOrderId, Rider rider) {
+        Order acceptedOrder = orderRepository.findById(acceptedOrderId).orElse(null);
+        if (acceptedOrder == null) {
+            return;
+        }
+        Restaurant acceptedRestaurant = restaurantRepository.findById(acceptedOrder.getRestaurantId()).orElse(null);
+        if (acceptedRestaurant == null) {
+            return;
+        }
+        routeBatchingService.findCompatiblePartnerForAccept(acceptedOrder, acceptedRestaurant, rider)
+                .ifPresent(partner -> {
+                    UUID batchId = UUID.randomUUID();
+                    orderRepository.assignBatchToOrders(
+                            List.of(partner.getId(), acceptedOrder.getId()),
+                            rider.getId(),
+                            batchId);
+                });
     }
 
     private void ensureRiderOrAdmin(UUID riderId, AuthenticatedUser actor) {
