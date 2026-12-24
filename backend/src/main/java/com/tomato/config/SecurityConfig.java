@@ -3,9 +3,12 @@ package com.tomato.config;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tomato.dto.ErrorResponse;
 import com.tomato.security.JwtAuthenticationFilter;
+import com.tomato.security.RateLimitFilter;
+import com.tomato.service.RateLimitService;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpStatus;
@@ -26,10 +29,15 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 public class SecurityConfig {
 
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
+    private final ObjectProvider<RateLimitService> rateLimitServiceProvider;
     private final ObjectMapper objectMapper;
 
-    public SecurityConfig(JwtAuthenticationFilter jwtAuthenticationFilter, ObjectMapper objectMapper) {
+    public SecurityConfig(
+            JwtAuthenticationFilter jwtAuthenticationFilter,
+            ObjectProvider<RateLimitService> rateLimitServiceProvider,
+            ObjectMapper objectMapper) {
         this.jwtAuthenticationFilter = jwtAuthenticationFilter;
+        this.rateLimitServiceProvider = rateLimitServiceProvider;
         this.objectMapper = objectMapper;
     }
 
@@ -62,6 +70,11 @@ public class SecurityConfig {
                         ).permitAll()
                         .anyRequest().authenticated())
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
+
+        RateLimitService rateLimitService = rateLimitServiceProvider.getIfAvailable();
+        if (rateLimitService != null) {
+            http.addFilterAfter(new RateLimitFilter(rateLimitService, objectMapper), JwtAuthenticationFilter.class);
+        }
 
         return http.build();
     }

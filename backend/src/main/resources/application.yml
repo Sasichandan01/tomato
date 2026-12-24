@@ -69,3 +69,27 @@ app:
     payment-pending-delay-minutes: ${SUPPORT_PAYMENT_PENDING_DELAY_MINUTES:5}
     restaurant-prep-delay-minutes: ${SUPPORT_RESTAURANT_PREP_DELAY_MINUTES:15}
     delivery-delay-minutes: ${SUPPORT_DELIVERY_DELAY_MINUTES:10}
+  rate-limit:
+    enabled: ${RATE_LIMIT_ENABLED:true}
+    # Token bucket sizing (Bucket4j-style: capacity = max burst, refill = smooth continuous rate).
+    # Sized for ~50,000 orders/day (~35 orders/min avg, ~350 orders/min at 10x peak hour citywide).
+    auth:
+      # Per IP: stops brute-force attempts while tolerating shared carrier/office NATs at peak
+      capacity: ${RATE_LIMIT_AUTH_CAPACITY:40}
+      refill-tokens: ${RATE_LIMIT_AUTH_REFILL_TOKENS:20}
+      refill-period-seconds: ${RATE_LIMIT_AUTH_REFILL_PERIOD_SECONDS:60}
+    orders:
+      # Per customer: blocks retry storms without affecting normal peak ordering
+      capacity: ${RATE_LIMIT_ORDERS_CAPACITY:30}
+      refill-tokens: ${RATE_LIMIT_ORDERS_REFILL_TOKENS:15}
+      refill-period-seconds: ${RATE_LIMIT_ORDERS_REFILL_PERIOD_SECONDS:60}
+    location:
+      # Per rider: normal ping is every 5 s (12/min); headroom for reconnect bursts at peak
+      capacity: ${RATE_LIMIT_LOCATION_CAPACITY:60}
+      refill-tokens: ${RATE_LIMIT_LOCATION_REFILL_TOKENS:30}
+      refill-period-seconds: ${RATE_LIMIT_LOCATION_REFILL_PERIOD_SECONDS:60}
+    api:
+      # Per user/IP: covers 0.5 s offer polling (120/min) + busy restaurant bursts at 10x peak (8 req/sec sustained)
+      capacity: ${RATE_LIMIT_API_CAPACITY:240}
+      refill-tokens: ${RATE_LIMIT_API_REFILL_TOKENS:480}
+      refill-period-seconds: ${RATE_LIMIT_API_REFILL_PERIOD_SECONDS:60}
