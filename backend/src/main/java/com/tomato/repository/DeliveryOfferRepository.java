@@ -25,6 +25,8 @@ public interface DeliveryOfferRepository extends JpaRepository<DeliveryOffer, UU
 
     boolean existsByOrderIdAndStatus(UUID orderId, DeliveryOfferStatus status);
 
+    long countByOrderIdAndStatus(UUID orderId, DeliveryOfferStatus status);
+
     @Query("""
             SELECT DISTINCT o.riderId FROM DeliveryOffer o
             WHERE o.orderId = :orderId

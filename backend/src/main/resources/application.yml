@@ -53,3 +53,11 @@ app:
     average-speed-kmh: ${TRACKING_AVERAGE_SPEED_KMH:25}
     sse-timeout-ms: ${TRACKING_SSE_TIMEOUT_MS:300000}
     heartbeat-interval-ms: ${TRACKING_HEARTBEAT_INTERVAL_MS:15000}
+  support:
+    gemini-api-key: ${GEMINI_API_KEY:}
+    gemini-model: ${GEMINI_MODEL:gemini-3.1-flash-lite}
+    gemini-base-url: ${GEMINI_BASE_URL:https://generativelanguage.googleapis.com}
+    gemini-timeout-ms: ${GEMINI_TIMEOUT_MS:8000}
+    payment-pending-delay-minutes: ${SUPPORT_PAYMENT_PENDING_DELAY_MINUTES:5}
+    restaurant-prep-delay-minutes: ${SUPPORT_RESTAURANT_PREP_DELAY_MINUTES:15}
+    delivery-delay-minutes: ${SUPPORT_DELIVERY_DELAY_MINUTES:10}
