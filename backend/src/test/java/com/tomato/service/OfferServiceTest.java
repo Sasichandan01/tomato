@@ -91,6 +91,39 @@ class OfferServiceTest {
     }
 
     @Test
+    void getPendingOffersReturns404ForAdminWhenRiderNotFound() {
+        UUID missingRiderId = UUID.randomUUID();
+        AuthenticatedUser admin = new AuthenticatedUser(UUID.randomUUID(), Role.ADMIN);
+        when(riderRepository.existsById(missingRiderId)).thenReturn(false);
+
+        assertThatThrownBy(() -> offerService.getPendingOffers(missingRiderId, admin))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> {
+                    ApiException apiEx = (ApiException) ex;
+                    assertThat(apiEx.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
+                    assertThat(apiEx.getMessage()).isEqualTo("Rider not found");
+                });
+        verify(deliveryOfferRepository, never()).findActivePendingOffersByRider(any(), any());
+    }
+
+    @Test
+    void acceptOfferReturns404ForAdminWhenRiderNotFound() {
+        UUID missingRiderId = UUID.randomUUID();
+        UUID offerId = UUID.randomUUID();
+        AuthenticatedUser admin = new AuthenticatedUser(UUID.randomUUID(), Role.ADMIN);
+        when(riderRepository.existsById(missingRiderId)).thenReturn(false);
+
+        assertThatThrownBy(() -> offerService.acceptOffer(missingRiderId, offerId, admin))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> {
+                    ApiException apiEx = (ApiException) ex;
+                    assertThat(apiEx.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
+                    assertThat(apiEx.getMessage()).isEqualTo("Rider not found");
+                });
+        verify(deliveryOfferRepository, never()).findById(any());
+    }
+
+    @Test
     void acceptOfferRejectsOfferBelongingToAnotherRider() {
         UUID riderA = UUID.randomUUID();
         UUID riderB = UUID.randomUUID();

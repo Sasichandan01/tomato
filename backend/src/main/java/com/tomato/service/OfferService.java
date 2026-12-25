@@ -94,6 +94,7 @@ public class OfferService {
     @Transactional(readOnly = true)
     public RiderOffersResponse getPendingOffers(UUID riderId, AuthenticatedUser actor) {
         ensureRiderOrAdmin(riderId, actor);
+        ensureRiderExistsForAdmin(riderId, actor);
 
         Instant now = clock.instant();
         List<OfferItemResponse> offers = deliveryOfferRepository.findActivePendingOffersByRider(riderId, now)
@@ -106,6 +107,7 @@ public class OfferService {
     @Transactional
     public AcceptOfferResponse acceptOffer(UUID riderId, UUID offerId, AuthenticatedUser actor) {
         ensureRiderOrAdmin(riderId, actor);
+        ensureRiderExistsForAdmin(riderId, actor);
 
         DeliveryOffer offer = deliveryOfferRepository.findById(offerId)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Offer not found"));
@@ -168,6 +170,14 @@ public class OfferService {
         boolean isAdmin = actor.role() == Role.ADMIN;
         if (!isOwnerRider && !isAdmin) {
             throw new ApiException(HttpStatus.FORBIDDEN, "Only the rider or an admin can access these offers");
+        }
+    }
+
+    private void ensureRiderExistsForAdmin(UUID riderId, AuthenticatedUser actor) {
+        // Skip Postgres existence check on the rider's own hot path (their JWT proves they exist).
+        // Verify existence when an admin acts on a rider's behalf.
+        if (actor.role() == Role.ADMIN && !riderRepository.existsById(riderId)) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Rider not found");
         }
     }
 }

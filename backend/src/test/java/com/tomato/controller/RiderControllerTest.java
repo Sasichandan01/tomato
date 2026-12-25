@@ -198,6 +198,21 @@ class RiderControllerTest {
     }
 
     @Test
+    void getOffersPropagates404WhenRiderNotFound() throws Exception {
+        UUID missingRiderId = UUID.randomUUID();
+        String adminToken = jwtService.generateToken(UUID.randomUUID(), Role.ADMIN);
+
+        when(offerService.getPendingOffers(eq(missingRiderId), any(AuthenticatedUser.class)))
+                .thenThrow(new ApiException(HttpStatus.NOT_FOUND, "Rider not found"));
+
+        mockMvc.perform(get("/api/riders/" + missingRiderId + "/offers")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.message").value("Rider not found"));
+    }
+
+    @Test
     void acceptOfferRequiresAuthentication() throws Exception {
         mockMvc.perform(post("/api/riders/" + UUID.randomUUID() + "/offers/" + UUID.randomUUID() + "/accept"))
                 .andExpect(status().isUnauthorized())
