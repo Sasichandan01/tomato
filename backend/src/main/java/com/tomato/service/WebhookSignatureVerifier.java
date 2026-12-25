@@ -14,6 +14,11 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
+/**
+ * Verifies {@code X-Signature: t=<unix>,v1=<hex>} using HMAC-SHA256 over {@code "<t>.<rawBody>"}.
+ * Enforces a ±tolerance replay window and constant-time comparison ({@link MessageDigest#isEqual})
+ * against the untouched raw request bytes.
+ */
 @Component
 public class WebhookSignatureVerifier {
 

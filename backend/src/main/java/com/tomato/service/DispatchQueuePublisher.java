@@ -30,6 +30,9 @@ public class DispatchQueuePublisher {
         this.streamKey = streamKey;
     }
 
+    /**
+     * Publishes only after commit so the dispatch worker never reads an uncommitted or rolled-back order.
+     */
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     public void onOrderReady(OrderReadyEvent event) {
         enqueue(event.orderId());

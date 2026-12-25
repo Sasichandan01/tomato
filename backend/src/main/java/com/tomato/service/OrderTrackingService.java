@@ -45,6 +45,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+/**
+ * Streams live order status, rider location, and ETA updates over SSE using Redis Pub/Sub.
+ * Ref-counts order and rider topic subscriptions so idle topics are detached immediately,
+ * sends periodic comment heartbeats to keep proxies (e.g. Caddy) from closing connections,
+ * and completes emitters automatically on terminal statuses ({@code DELIVERED}/{@code CANCELLED}).
+ */
 @Service
 public class OrderTrackingService implements MessageListener {
 

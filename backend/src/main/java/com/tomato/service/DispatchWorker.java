@@ -15,6 +15,11 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+/**
+ * Polls the Redis Streams dispatch queue via a consumer group so HTTP requests never run dispatch inline.
+ * Messages are always acknowledged after processing; retries for unassigned orders or expired offers
+ * are driven by {@link OfferExpiryScheduler} from PostgreSQL state rather than infinite stream redelivery.
+ */
 @Component
 @ConditionalOnProperty(name = "app.dispatch.enabled", havingValue = "true", matchIfMissing = true)
 public class DispatchWorker {

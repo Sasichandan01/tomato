@@ -31,6 +31,12 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionOperations;
 import org.springframework.transaction.support.TransactionTemplate;
 
+/**
+ * Assigns a READY order to the best eligible online rider in two passes:
+ * (1) prefer a rider with one compatible active order for route batching, then
+ * (2) fall back to the nearest (or surge-ranked) eligible rider.
+ * Each attempt uses a {@code REQUIRES_NEW} transaction so a conflict on one rider moves cleanly to the next.
+ */
 @Service
 public class DispatchService {
 

@@ -9,6 +9,10 @@ import com.tomato.entity.OrderStatus;
 import java.util.UUID;
 import org.springframework.stereotype.Component;
 
+/**
+ * Deterministic fallback assistant that formats answers strictly from {@link SupportFactsBundle}
+ * when Gemini is unconfigured, unreachable, or returns an empty response.
+ */
 @Component
 public class TemplateSupportAssistant {
 

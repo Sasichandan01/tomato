@@ -21,6 +21,11 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestClient;
 
+/**
+ * Answers support questions via Gemini function-calling over {@link OrderFactsService}.
+ * Loops up to {@value #MAX_TOOL_ROUNDS} rounds, scopes every tool call to the authorized {@code orderId},
+ * and falls back to {@link TemplateSupportAssistant} when the API key is absent, empty, or fails.
+ */
 @Component
 public class GeminiSupportAssistant implements SupportAssistant {
 

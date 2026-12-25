@@ -9,6 +9,11 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+/**
+ * Periodic recovery loop backed by PostgreSQL:
+ * expires overdue PENDING offers so dispatch moves to the next rider, and re-queues
+ * READY orders that have no rider or pending offer (covering Redis restarts or failed enqueues).
+ */
 @Component
 @ConditionalOnProperty(name = "app.dispatch.enabled", havingValue = "true", matchIfMissing = true)
 public class OfferExpiryScheduler {

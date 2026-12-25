@@ -30,6 +30,10 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+/**
+ * Ground-truth read tools exposed to the support assistant.
+ * Delay reasons are classified purely by deterministic rules in code so the LLM cannot invent them.
+ */
 @Service
 public class OrderFactsService {
 

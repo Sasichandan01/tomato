@@ -78,6 +78,11 @@ public class PaymentWebhookService {
         this.newTx = newTx;
     }
 
+    /**
+     * Verifies the HMAC signature on raw bytes before parsing JSON. Runs the event insert and
+     * order update in {@code REQUIRES_NEW} so duplicate deliveries roll back cleanly and return {@code 409}
+     * with no side effects.
+     */
     public PaymentWebhookResponse handleWebhook(String signatureHeader, byte[] rawBody) {
         signatureVerifier.verify(signatureHeader, rawBody);
 

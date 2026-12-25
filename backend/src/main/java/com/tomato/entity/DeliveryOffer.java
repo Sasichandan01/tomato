@@ -9,6 +9,11 @@ import jakarta.persistence.Table;
 import java.time.Instant;
 import java.util.UUID;
 
+/**
+ * Tracks a single rider offer for a READY order. A partial unique index in
+ * {@code V5__dispatch_offers.sql} ({@code UNIQUE(order_id) WHERE status = 'PENDING'})
+ * guarantees at most one active pending offer per order at the database level.
+ */
 @Entity
 @Table(name = "delivery_offers")
 public class DeliveryOffer {

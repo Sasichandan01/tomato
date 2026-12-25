@@ -26,6 +26,11 @@ import org.springframework.data.redis.domain.geo.GeoReference;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
+/**
+ * Stores live rider coordinates in Redis GEO ({@value #GEO_KEY}) and heartbeat timestamps in
+ * Redis hash ({@value #LAST_SEEN_KEY}) so 5 s GPS pings never write a row per ping to PostgreSQL.
+ * Riders silent longer than the offline threshold (default 60 s) are filtered out during lookup.
+ */
 @Service
 public class RiderLocationService {
 

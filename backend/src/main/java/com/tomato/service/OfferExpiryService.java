@@ -11,6 +11,10 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+/**
+ * Updates offer states atomically in SQL. {@code UPDATE ... RETURNING order_id} ensures
+ * each overdue offer is claimed once even if multiple schedulers run concurrently.
+ */
 @Service
 public class OfferExpiryService {
 

@@ -39,7 +39,6 @@ import org.springframework.data.redis.connection.RedisGeoCommands;
 import org.springframework.data.redis.core.GeoOperations;
 import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.domain.geo.GeoReference;
 import org.springframework.http.HttpStatus;
 
 @ExtendWith(MockitoExtension.class)
@@ -164,7 +163,7 @@ class RiderLocationServiceTest {
 
         when(geoOperations.search(
                         eq(RiderLocationService.GEO_KEY),
-                        any(GeoReference.class),
+                        any(),
                         eq(new Distance(5.0, Metrics.KILOMETERS)),
                         any(RedisGeoCommands.GeoSearchCommandArgs.class)))
                 .thenReturn(geoResults);
@@ -198,7 +197,7 @@ class RiderLocationServiceTest {
                 ArgumentCaptor.forClass(RedisGeoCommands.GeoSearchCommandArgs.class);
         verify(geoOperations).search(
                 eq(RiderLocationService.GEO_KEY),
-                any(GeoReference.class),
+                any(),
                 any(Distance.class),
                 argsCaptor.capture());
         assertThat(argsCaptor.getValue().getLimit()).isNull();

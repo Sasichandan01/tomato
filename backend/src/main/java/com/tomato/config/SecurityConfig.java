@@ -54,6 +54,7 @@ public class SecurityConfig {
                         .accessDeniedHandler((request, response, accessDeniedException) ->
                                 writeError(response, HttpStatus.FORBIDDEN, "Access denied", request.getRequestURI())))
                 .authorizeHttpRequests(auth -> auth
+                        // Spring Security 6 re-dispatches SseEmitter.complete() as ASYNC without the auth context.
                         .dispatcherTypeMatchers(DispatcherType.ASYNC).permitAll()
                         .requestMatchers(
                                 "/health",

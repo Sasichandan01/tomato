@@ -104,6 +104,11 @@ public class OfferService {
         return new RiderOffersResponse(offers);
     }
 
+    /**
+     * Accepts a pending offer atomically using lock order {@code rider -> delivery_offers -> orders}
+     * (matching {@link DispatchService}) to avoid deadlocks and double assignment.
+     * Any failed conditional update or capacity overflow throws {@code 409} and rolls back the transaction.
+     */
     @Transactional
     public AcceptOfferResponse acceptOffer(UUID riderId, UUID offerId, AuthenticatedUser actor) {
         ensureRiderOrAdmin(riderId, actor);

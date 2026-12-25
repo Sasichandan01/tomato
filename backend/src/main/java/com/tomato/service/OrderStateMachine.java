@@ -9,6 +9,11 @@ import com.tomato.security.AuthenticatedUser;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
+/**
+ * Centralizes order lifecycle transitions and role rules:
+ * happy path {@code PLACED -> ACCEPTED -> READY -> PICKED_UP -> DELIVERED},
+ * requiring {@code PAID} before {@code ACCEPTED}, plus role-specific cancellation cutoffs.
+ */
 @Component
 public class OrderStateMachine {
 

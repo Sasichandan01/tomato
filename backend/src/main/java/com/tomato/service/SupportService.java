@@ -7,6 +7,10 @@ import com.tomato.security.AuthenticatedUser;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 
+/**
+ * Authorizes order ownership before loading facts or calling the assistant,
+ * ensuring non-owners cannot leak order state or consume LLM quota.
+ */
 @Service
 public class SupportService {
 

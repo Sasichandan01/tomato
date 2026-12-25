@@ -80,6 +80,11 @@ public class OrderService {
         this.newTx = newTx;
     }
 
+    /**
+     * Idempotent order creation keyed by {@code (customer_id, idempotency_key)}.
+     * A deterministic SHA-256 hash of the canonical payload replays the original order on match
+     * and returns {@code 422} if the same key is reused with a different body.
+     */
     public CreateOrderResult createOrder(
             CreateOrderRequest request,
             String rawIdempotencyKey,
