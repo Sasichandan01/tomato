@@ -3,7 +3,7 @@
 Backend service for real-time food delivery order lifecycle, signed payment webhooks, Redis GEO rider tracking, race-safe asynchronous dispatch, SSE live tracking with updating ETA, grounded AI support, rate limiting, same-route batching, and surge-aware assignment.
 
 > **Live URL:** _TBD (to be added after EC2 + Caddy HTTPS deployment)_  
-> **API Docs (Swagger UI):** `/docs` (OpenAPI JSON at `/v3/api-docs`)
+> **API Docs (Swagger UI):** `/docs` (OpenAPI YAML spec at `/openapi.yaml`)
 
 ---
 
@@ -92,7 +92,7 @@ flowchart LR
 - **Gemini + fallback (`SupportAssistant`):** `POST /api/support/ask` uses Spring `RestClient` (8 s timeout) for Gemini function calling when `GEMINI_API_KEY` is configured, and falls back seamlessly to `TemplateSupportAssistant` if the key is unset or Gemini fails/rate-limits. Facts are never fabricated.
 
 ### 9. OpenAPI Documentation & Load Simulator
-- **Interactive docs:** `springdoc-openapi-starter-webmvc-ui` exposes Swagger UI at `/docs` and OpenAPI JSON at `/v3/api-docs` with Bearer JWT security scheme configured.
+- **Interactive docs:** `springdoc-openapi-starter-webmvc-ui` exposes Swagger UI at `/docs` backed by the hand-authored OpenAPI 3.0.3 spec at `/openapi.yaml` (Bearer JWT security scheme, all routes, headers, schemas, and error status codes).
 - **Simulator (`simulator/simulate.py`):** Standard-library Python script that seeds actors via `POST /api/eval/actors`, sends moving rider GPS pings every 5 s, drives orders through payment → ready → accept → pickup → deliver, and reports double assignments, capacity violations, and assignment latency percentiles (`p50`, `p95`, `max`).
 
 ### 10. Token-Bucket Rate Limiting
@@ -102,7 +102,7 @@ flowchart LR
   - `orders` (`POST /api/orders`, per customer): burst `30`, refill `15` / `60s`
   - `location` (`POST /api/riders/{id}/location`, per rider): burst `60`, refill `30` / `60s`
   - `api` (all other endpoints, per user/IP): burst `240`, refill `480` / `60s`
-- **Headers & exemptions:** Adds `X-RateLimit-Bucket`, `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `Retry-After` on `429 Too Many Requests` with standard `ErrorResponse` JSON. Exempts `/health`, `/docs/**`, `/swagger-ui/**`, `/v3/api-docs/**`, `/api/payments/webhook`, and `/api/eval/actors`.
+- **Headers & exemptions:** Adds `X-RateLimit-Bucket`, `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `Retry-After` on `429 Too Many Requests` with standard `ErrorResponse` JSON. Exempts `/health`, `/docs/**`, `/swagger-ui/**`, `/v3/api-docs/**`, `/openapi.yaml`, `/api/payments/webhook`, and `/api/eval/actors`.
 
 ### 11. Same-Route Order Batching
 - **Database (`V6__order_batching.sql`):** Adds nullable, indexed `batch_id UUID` on `orders`.
@@ -189,7 +189,7 @@ mvn -f backend/pom.xml spring-boot:run
 Verify:
 - Health: `curl -i http://localhost:8080/health`
 - Swagger UI: [http://localhost:8080/docs](http://localhost:8080/docs)
-- OpenAPI JSON: [http://localhost:8080/v3/api-docs](http://localhost:8080/v3/api-docs)
+- OpenAPI YAML: [http://localhost:8080/openapi.yaml](http://localhost:8080/openapi.yaml)
 
 ---
 
@@ -198,7 +198,7 @@ Verify:
 | Method & Path | Auth | Description |
 |---|---|---|
 | `GET /health` | Public | Checks PostgreSQL (`SELECT 1`) and Redis (`PING`); returns `200` or `503`. |
-| `GET /docs` | Public | Interactive Swagger UI (OpenAPI JSON at `/v3/api-docs`). |
+| `GET /docs` | Public | Interactive Swagger UI backed by `/openapi.yaml`. |
 | `POST /auth/register` | Public | Register a `CUSTOMER`, `RESTAURANT`, or `RIDER` and return a JWT. |
 | `POST /auth/login` | Public | Authenticate with email/password and return a JWT. |
 | `GET /auth/me` | JWT | Current authenticated user profile. |
@@ -242,7 +242,7 @@ Highlights:
 - `DispatchRaceIntegrationTest` — real Postgres + Redis concurrency tests for single-winner accept, capacity limits, and expiry re-dispatch.
 - `OrderTrackingIntegrationTest` — real SSE snapshot, live updates, and `403` ownership check.
 - `OrderFactsServiceTest`, `SupportServiceTest`, `SupportControllerTest` — deterministic delay classifier, Gemini/template fallback, ownership checks.
-- `OpenApiDocsIntegrationTest` — verifies `/docs` and `/v3/api-docs` load without JWT and expose all required routes.
+- `OpenApiDocsIntegrationTest` — verifies `/docs` points to `/openapi.yaml`, and `/openapi.yaml` loads without JWT or rate limits, parses cleanly, contains all API routes and status codes, and resolves every `$ref`.
 - `RateLimitServiceTest`, `RateLimitFilterTest`, `RateLimitRedisIntegrationTest` — token-bucket bursts, `429` + `Retry-After`, smooth refill, exempt paths, fail-open behavior.
 - `RouteBatchingServiceTest` & `OfferServiceTest` — compatible pickup/drop-off pairing, radius rejections, shared `batch_id` assignment on accept.
 - `SurgeEvaluatorTest`, `DispatchServiceTest`, `DispatchControllerTest` — surge threshold, zero-rider edge case, expanded radius, load-balanced ranking, admin-only endpoint guards.

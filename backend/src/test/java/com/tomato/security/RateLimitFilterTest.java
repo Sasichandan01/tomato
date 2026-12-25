@@ -99,6 +99,7 @@ class RateLimitFilterTest {
                 "/docs",
                 "/swagger-ui/index.html",
                 "/v3/api-docs",
+                "/openapi.yaml",
                 "/api/payments/webhook",
                 "/api/eval/actors")) {
             MockHttpServletRequest request = new MockHttpServletRequest("GET", path);

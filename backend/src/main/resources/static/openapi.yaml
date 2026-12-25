@@ -1,0 +1,1903 @@
+openapi: 3.0.3
+info:
+  title: Tomato Live API
+  version: 1.0.0
+  description: |
+    Backend API for real-time food delivery order lifecycle, signed payment webhooks,
+    Redis GEO rider tracking, race-safe asynchronous dispatch, SSE live tracking with
+    updating ETA, grounded AI support, rate limiting, same-route batching, and
+    surge-aware assignment.
+
+    ### Authentication
+    Most endpoints require a Bearer JWT (`Authorization: Bearer <token>`) obtained
+    from `POST /auth/register`, `POST /auth/login`, or `POST /api/eval/actors`.
+    Endpoints that do not require JWT explicitly declare `security: []`.
+
+    ### Rate Limiting
+    Token-bucket rate limiting is applied per authenticated user ID (or client IP on
+    public endpoints). Responses on rate-limited routes include:
+    - `X-RateLimit-Bucket` (`auth`, `orders`, `location`, or `api`)
+    - `X-RateLimit-Limit`
+    - `X-RateLimit-Remaining`
+    - `Retry-After` (seconds, on `429 Too Many Requests`)
+
+    Exempt routes: `/health`, `/docs`, `/docs/**`, `/swagger-ui.html`, `/swagger-ui/**`,
+    `/v3/api-docs`, `/v3/api-docs/**`, `/openapi.yaml`, `/api/payments/webhook`, and
+    `/api/eval/actors`.
+
+servers:
+  - url: http://localhost:8080
+    description: Local development server
+  - url: https://api.example.com
+    description: Production server placeholder (update after EC2 + Caddy HTTPS deployment)
+
+tags:
+  - name: Health
+    description: Service liveness and dependency health checks
+  - name: Auth
+    description: Registration, login, and current authenticated user profile
+  - name: Eval
+    description: Evaluation actor seeding hook (enabled only when EVAL_ACTORS_ENABLED=true)
+  - name: Orders
+    description: Idempotent order creation, retrieval, state transitions, and live SSE tracking
+  - name: Payments
+    description: HMAC-SHA256 signed mock payment webhook
+  - name: Riders
+    description: Redis GEO location ingestion, offer listing, and race-safe offer acceptance
+  - name: Dispatch
+    description: Admin dispatch observability and surge status
+  - name: Support
+    description: Grounded AI support backed by live Postgres/Redis tool facts
+
+security:
+  - bearerAuth: []
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Health check
+      description: Checks PostgreSQL (`SELECT 1`) and Redis (`PING`). Not rate-limited.
+      operationId: healthCheck
+      security: []
+      responses:
+        "200":
+          description: Service and all dependencies are healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+              example:
+                status: UP
+                postgres: UP
+                redis: UP
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "503":
+          description: One or more dependencies are unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+              example:
+                status: DOWN
+                postgres: UP
+                redis: DOWN
+
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Register a new actor
+      description: |
+        Registers a `CUSTOMER`, `RESTAURANT`, or `RIDER` and returns a signed JWT.
+        Self-registration as `ADMIN` is rejected with `403`.
+        `RESTAURANT` registration requires `lat` and `lng`.
+        Rate-limit bucket: `auth` (per client IP).
+      operationId: register
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+            examples:
+              customer:
+                summary: Customer registration
+                value:
+                  email: priya@example.com
+                  password: strongpassword123
+                  name: Priya Sharma
+                  role: CUSTOMER
+              restaurant:
+                summary: Restaurant registration
+                value:
+                  email: kitchen@example.com
+                  password: strongpassword123
+                  name: Spice House
+                  role: RESTAURANT
+                  lat: 12.9716
+                  lng: 77.5946
+              rider:
+                summary: Rider registration
+                value:
+                  email: rider@example.com
+                  password: strongpassword123
+                  name: Arjun Rao
+                  role: RIDER
+                  capacity: 2
+      responses:
+        "201":
+          description: Account created and JWT issued
+          headers:
+            X-RateLimit-Bucket:
+              $ref: "#/components/headers/XRateLimitBucket"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/XRateLimitLimit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/XRateLimitRemaining"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestValidation"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          description: Email is already registered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                timestamp: "2026-12-25T04:00:00Z"
+                status: 409
+                error: Conflict
+                message: Email is already registered
+                path: /auth/register
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Login with email and password
+      description: Authenticates an existing user (including seeded `ADMIN`) and returns a signed JWT. Rate-limit bucket `auth` (per client IP).
+      operationId: login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+            example:
+              email: priya@example.com
+              password: strongpassword123
+      responses:
+        "200":
+          description: Authenticated successfully
+          headers:
+            X-RateLimit-Bucket:
+              $ref: "#/components/headers/XRateLimitBucket"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/XRateLimitLimit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/XRateLimitRemaining"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestValidation"
+        "401":
+          description: Invalid email or password
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                timestamp: "2026-12-25T04:00:00Z"
+                status: 401
+                error: Unauthorized
+                message: Invalid email or password
+                path: /auth/login
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Get current authenticated user profile
+      description: Returns the profile of the authenticated JWT principal. Rate-limit bucket `api`.
+      operationId: getCurrentUser
+      responses:
+        "200":
+          description: Current user profile
+          headers:
+            X-RateLimit-Bucket:
+              $ref: "#/components/headers/XRateLimitBucket"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/XRateLimitLimit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/XRateLimitRemaining"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/eval/actors:
+    post:
+      tags: [Eval]
+      summary: Seed evaluation actors and JWTs
+      description: |
+        Creates riders, restaurants, and customers near `(near.lat, near.lng)` and
+        returns freshly signed JWTs. Available only when `EVAL_ACTORS_ENABLED=true`
+        (otherwise returns `404`). Not rate-limited.
+      operationId: seedActors
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SeedActorsRequest"
+            example:
+              riders: 5
+              restaurants: 2
+              customers: 3
+              near:
+                lat: 12.9716
+                lng: 77.5946
+              rider_capacity: 2
+      responses:
+        "200":
+          description: Actors created with JWT tokens
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SeedActorsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestValidation"
+        "404":
+          description: Eval actors hook is disabled (`EVAL_ACTORS_ENABLED=false`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                timestamp: "2026-12-25T04:00:00Z"
+                status: 404
+                error: Not Found
+                message: Resource not found
+                path: /api/eval/actors
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/orders:
+    post:
+      tags: [Orders]
+      summary: Create an order (idempotent)
+      description: |
+        Creates a new order in `PLACED` / `UNPAID` status for a `CUSTOMER`.
+        Requires `Idempotency-Key` header:
+        - Same `(customer_id, Idempotency-Key)` + identical payload returns the original order with `200 OK`.
+        - Same key + different payload returns `422 Unprocessable Entity`.
+        Server computes `total` from `items[].quantity * items[].unitPrice`.
+        Rate-limit bucket: `orders` (per customer).
+      operationId: createOrder
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Unique client key scoped per customer (1–255 non-blank chars)
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+          example: ord-key-123e4567
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOrderRequest"
+            example:
+              restaurantId: 2f4a8b1c-7e2d-4c11-9a4e-1b2c3d4e5f60
+              items:
+                - name: Hyderabadi Biryani
+                  quantity: 2
+                  unitPrice: 250.00
+              deliveryLocation:
+                lat: 12.9784
+                lng: 77.6408
+      responses:
+        "200":
+          description: Idempotent replay — original order returned
+          headers:
+            X-RateLimit-Bucket:
+              $ref: "#/components/headers/XRateLimitBucket"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/XRateLimitLimit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/XRateLimitRemaining"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderResponse"
+        "201":
+          description: Order created
+          headers:
+            X-RateLimit-Bucket:
+              $ref: "#/components/headers/XRateLimitBucket"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/XRateLimitLimit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/XRateLimitRemaining"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestValidation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Restaurant not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                timestamp: "2026-12-25T04:00:00Z"
+                status: 404
+                error: Not Found
+                message: Restaurant not found
+                path: /api/orders
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: Idempotency-Key was already used with a different request payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                timestamp: "2026-12-25T04:00:00Z"
+                status: 422
+                error: Unprocessable Entity
+                message: Idempotency-Key was already used with a different request body
+                path: /api/orders
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/orders/{id}:
+    get:
+      tags: [Orders]
+      summary: Get order details
+      description: Accessible to the owning customer, owning restaurant, assigned rider, or `ADMIN`. Rate-limit bucket `api`.
+      operationId: getOrder
+      parameters:
+        - $ref: "#/components/parameters/OrderIdPath"
+      responses:
+        "200":
+          description: Order details
+          headers:
+            X-RateLimit-Bucket:
+              $ref: "#/components/headers/XRateLimitBucket"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/XRateLimitLimit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/XRateLimitRemaining"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestParam"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/orders/{id}/status:
+    post:
+      tags: [Orders]
+      summary: Update order status
+      description: |
+        Enforces the order state machine and role-based cancellation rules:
+        - Happy path: `PLACED -> ACCEPTED -> READY -> PICKED_UP -> DELIVERED`
+        - `PLACED -> ACCEPTED` requires `paymentStatus == PAID`
+        - Transitioning to `READY` publishes an after-commit event to Redis Stream `dispatch:orders`
+        - Cancellation rules: `CUSTOMER` in `PLACED`; `RESTAURANT` in `PLACED` or `ACCEPTED`; `ADMIN` before `PICKED_UP`; `RIDER` cannot cancel.
+        Rate-limit bucket: `api`.
+      operationId: updateOrderStatus
+      parameters:
+        - $ref: "#/components/parameters/OrderIdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateOrderStatusRequest"
+            example:
+              status: READY
+      responses:
+        "200":
+          description: Order status updated
+          headers:
+            X-RateLimit-Bucket:
+              $ref: "#/components/headers/XRateLimitBucket"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/XRateLimitLimit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/XRateLimitRemaining"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestValidation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          description: Illegal state transition, unpaid accept attempt, or invalid cancellation state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                timestamp: "2026-12-25T04:00:00Z"
+                status: 409
+                error: Conflict
+                message: Cannot transition order from PLACED to READY
+                path: /api/orders/5d2b2e90-7c4a-4b11-9d21-0123456789ab/status
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/orders/{id}/track:
+    get:
+      tags: [Orders]
+      summary: Track order in real time (SSE)
+      description: |
+        Opens a Server-Sent Events (`text/event-stream`) stream emitting named `tracking`
+        events backed by Redis Pub/Sub.
+        - Immediately sends a `snapshot` event containing current status, rider location (if assigned), online status, and Haversine ETA.
+        - Streams subsequent status and rider location updates live.
+        - Emits periodic heartbeat comments so proxies do not close idle streams.
+        Accessible to the owning customer, owning restaurant, assigned rider, or `ADMIN`.
+        Errors (`401`, `403`, `404`) are returned as standard JSON `ErrorResponse`.
+        Rate-limit bucket: `api`.
+      operationId: trackOrder
+      parameters:
+        - $ref: "#/components/parameters/OrderIdPath"
+      responses:
+        "200":
+          description: "SSE stream opened (`event: tracking`, JSON `data:` payload matching `OrderTrackingEvent`)"
+          headers:
+            X-RateLimit-Bucket:
+              $ref: "#/components/headers/XRateLimitBucket"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/XRateLimitLimit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/XRateLimitRemaining"
+          content:
+            text/event-stream:
+              schema:
+                $ref: "#/components/schemas/OrderTrackingEvent"
+              example:
+                eventType: snapshot
+                orderId: 5d2b2e90-7c4a-4b11-9d21-0123456789ab
+                status: PICKED_UP
+                paymentStatus: PAID
+                riderId: 9a7b6c5d-4e3f-2a1b-0c9d-8e7f6a5b4c3d
+                riderLocation:
+                  lat: 12.9742
+                  lng: 77.6120
+                riderOnline: true
+                riderLastSeenAt: "2026-12-25T04:01:05Z"
+                distanceKm: 3.16
+                etaSeconds: 455
+                etaMinutes: 7.58
+                updatedAt: "2026-12-25T04:01:06Z"
+        "400":
+          $ref: "#/components/responses/BadRequestParam"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "406":
+          $ref: "#/components/responses/NotAcceptable"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/payments/webhook:
+    post:
+      tags: [Payments]
+      summary: Process signed payment webhook
+      description: |
+        Verifies `X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<rawBody>")>`
+        against the raw request body bytes using constant-time comparison and a ±300 s timestamp window.
+        - `type == "payment.succeeded"`: checks order exists and `data.amount == order.total`, inserts `id` atomically (`ON CONFLICT DO NOTHING`), marks `paymentStatus = PAID`, and transitions `PLACED -> ACCEPTED`.
+        - Unknown event types return `200` with `status: "ignored"`.
+        - Duplicate event `id` returns `409 Conflict` with no side effects.
+        Not rate-limited.
+      operationId: handlePaymentWebhook
+      security: []
+      parameters:
+        - name: X-Signature
+          in: header
+          required: true
+          description: HMAC-SHA256 signature header in format `t=<unixSeconds>,v1=<lowercaseHex>`
+          schema:
+            type: string
+          example: t=1798171200,v1=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaymentWebhookEvent"
+            example:
+              id: evt_pay_123456
+              type: payment.succeeded
+              data:
+                order_id: 5d2b2e90-7c4a-4b11-9d21-0123456789ab
+                amount: 500.00
+      responses:
+        "200":
+          description: Webhook processed (or ignored for non-`payment.succeeded` event types)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentWebhookResponse"
+              examples:
+                processed:
+                  value:
+                    status: processed
+                    eventId: evt_pay_123456
+                    orderId: 5d2b2e90-7c4a-4b11-9d21-0123456789ab
+                    orderStatus: ACCEPTED
+                    paymentStatus: PAID
+                ignored:
+                  value:
+                    status: ignored
+                    eventId: evt_other_789
+                    orderId: null
+                    orderStatus: null
+                    paymentStatus: null
+        "400":
+          description: Malformed JSON, missing required fields, or payment amount mismatch
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                timestamp: "2026-12-25T04:00:00Z"
+                status: 400
+                error: Bad Request
+                message: Payment amount does not match order total
+                path: /api/payments/webhook
+        "401":
+          description: Missing, malformed, invalid, or stale `X-Signature` header
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                timestamp: "2026-12-25T04:00:00Z"
+                status: 401
+                error: Unauthorized
+                message: Invalid webhook signature
+                path: /api/payments/webhook
+        "404":
+          description: Referenced order not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                timestamp: "2026-12-25T04:00:00Z"
+                status: 404
+                error: Not Found
+                message: Order not found
+                path: /api/payments/webhook
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          description: Duplicate webhook event `id` (no side effects)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                timestamp: "2026-12-25T04:00:00Z"
+                status: 409
+                error: Conflict
+                message: Duplicate payment event
+                path: /api/payments/webhook
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/riders/{id}/location:
+    post:
+      tags: [Riders]
+      summary: Update rider GPS location
+      description: |
+        Stores rider coordinates in Redis GEO (`GEOADD riders:geo <lng> <lat> <riderId>`)
+        and updates `riders:last_seen` epoch millis with zero Postgres writes on the hot
+        self-ping path. Riders silent longer than `60 s` are treated as offline.
+        Publishes live updates to Redis Pub/Sub for active SSE tracking streams.
+        Accessible to the rider (`self`) or `ADMIN`.
+        Rate-limit bucket: `location` (per rider).
+      operationId: updateRiderLocation
+      parameters:
+        - $ref: "#/components/parameters/RiderIdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RiderLocationRequest"
+            example:
+              lat: 12.9716
+              lng: 77.5946
+      responses:
+        "200":
+          description: Rider location updated
+          headers:
+            X-RateLimit-Bucket:
+              $ref: "#/components/headers/XRateLimitBucket"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/XRateLimitLimit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/XRateLimitRemaining"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RiderLocationResponse"
+        "400":
+          $ref: "#/components/responses/BadRequestValidation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Rider not found (admin lookup for unknown rider ID)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                timestamp: "2026-12-25T04:00:00Z"
+                status: 404
+                error: Not Found
+                message: Rider not found
+                path: /api/riders/9a7b6c5d-4e3f-2a1b-0c9d-8e7f6a5b4c3d/location
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/riders/{id}/offers:
+    get:
+      tags: [Riders]
+      summary: List pending delivery offers for a rider
+      description: |
+        Returns active, non-expired `PENDING` offers for the rider.
+        Accessible to the rider (`self`) or `ADMIN`.
+        Rate-limit bucket: `api`.
+      operationId: getRiderOffers
+      parameters:
+        - $ref: "#/components/parameters/RiderIdPath"
+      responses:
+        "200":
+          description: Active pending offers
+          headers:
+            X-RateLimit-Bucket:
+              $ref: "#/components/headers/XRateLimitBucket"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/XRateLimitLimit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/XRateLimitRemaining"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RiderOffersResponse"
+              example:
+                offers:
+                  - offer_id: 11111111-2222-3333-4444-555555555555
+                    order_id: 5d2b2e90-7c4a-4b11-9d21-0123456789ab
+        "400":
+          $ref: "#/components/responses/BadRequestParam"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Rider not found (when `ADMIN` queries an unknown rider ID)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                timestamp: "2026-12-25T04:00:00Z"
+                status: 404
+                error: Not Found
+                message: Rider not found
+                path: /api/riders/9a7b6c5d-4e3f-2a1b-0c9d-8e7f6a5b4c3d/offers
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/riders/{id}/offers/{offerId}/accept:
+    post:
+      tags: [Riders]
+      summary: Accept a delivery offer
+      description: |
+        Atomically accepts a `PENDING`, non-expired offer inside a single DB transaction
+        with strict lock ordering (`rider -> delivery_offers -> orders`):
+        1. Locks the rider row (`SELECT ... FOR UPDATE`).
+        2. Conditionally marks the offer `ACCEPTED` (`PENDING`, unexpired, matching rider).
+        3. Conditionally assigns the order (`READY` and `rider_id IS NULL`).
+        4. Verifies `(active orders + pending offers) <= capacity`.
+        5. Assigns a shared `batchId` on both orders if compatible with the rider's existing active order.
+        Any failure rolls back and returns `409 Conflict`.
+        Accessible to the rider (`self`) or `ADMIN`.
+        Rate-limit bucket: `api`.
+      operationId: acceptOffer
+      parameters:
+        - $ref: "#/components/parameters/RiderIdPath"
+        - name: offerId
+          in: path
+          required: true
+          description: Delivery offer UUID
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Offer accepted and order assigned
+          headers:
+            X-RateLimit-Bucket:
+              $ref: "#/components/headers/XRateLimitBucket"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/XRateLimitLimit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/XRateLimitRemaining"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AcceptOfferResponse"
+              example:
+                offer_id: 11111111-2222-3333-4444-555555555555
+                order_id: 5d2b2e90-7c4a-4b11-9d21-0123456789ab
+                rider_id: 9a7b6c5d-4e3f-2a1b-0c9d-8e7f6a5b4c3d
+                status: ACCEPTED
+        "400":
+          $ref: "#/components/responses/BadRequestParam"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Rider or offer not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                timestamp: "2026-12-25T04:00:00Z"
+                status: 404
+                error: Not Found
+                message: Rider not found
+                path: /api/riders/9a7b6c5d-4e3f-2a1b-0c9d-8e7f6a5b4c3d/offers/11111111-2222-3333-4444-555555555555/accept
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          description: Offer expired, wrong rider, order already assigned/cancelled, or rider at capacity
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                timestamp: "2026-12-25T04:00:00Z"
+                status: 409
+                error: Conflict
+                message: Offer is no longer available or has expired
+                path: /api/riders/9a7b6c5d-4e3f-2a1b-0c9d-8e7f6a5b4c3d/offers/11111111-2222-3333-4444-555555555555/accept
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/dispatch/surge:
+    get:
+      tags: [Dispatch]
+      summary: Get local surge status (admin only)
+      description: |
+        Evaluates demand/supply ratio (`unassigned READY orders / online nearby riders`)
+        around `(lat, lng)` and reports whether surge mode is active, the active search
+        radius, threshold, and load penalty. Requires `ADMIN` role.
+        Rate-limit bucket: `api`.
+      operationId: getSurgeStatus
+      parameters:
+        - name: lat
+          in: query
+          required: true
+          description: Latitude in range [-90, 90]
+          schema:
+            type: number
+            format: double
+            minimum: -90
+            maximum: 90
+          example: 12.9716
+        - name: lng
+          in: query
+          required: true
+          description: Longitude in range [-180, 180]
+          schema:
+            type: number
+            format: double
+            minimum: -180
+            maximum: 180
+          example: 77.5946
+      responses:
+        "200":
+          description: Current surge evaluation
+          headers:
+            X-RateLimit-Bucket:
+              $ref: "#/components/headers/XRateLimitBucket"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/XRateLimitLimit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/XRateLimitRemaining"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SurgeStatusResponse"
+              example:
+                lat: 12.9716
+                lng: 77.5946
+                unassignedReadyOrders: 12
+                onlineNearbyRiders: 5
+                demandSupplyRatio: 2.4
+                surging: true
+                activeSearchRadiusKm: 8.0
+                surgeThreshold: 1.5
+                loadPenaltyKm: 1.0
+        "400":
+          $ref: "#/components/responses/BadRequestValidation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/support/ask:
+    post:
+      tags: [Support]
+      summary: Ask grounded AI support about an order
+      description: |
+        Answers questions such as "where is my order?" or "why is it late?" strictly
+        from real PostgreSQL and Redis state retrieved via tool functions.
+        Delay reasons are classified deterministically by code rules (`DelayReason`).
+        Falls back to `TemplateSupportAssistant` when `GEMINI_API_KEY` is unset or
+        Gemini fails/times out (`source: "template"` vs `"gemini"`).
+        Accessible to the owning customer or `ADMIN`.
+        Rate-limit bucket: `api`.
+      operationId: askSupport
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SupportAskRequest"
+            example:
+              order_id: 5d2b2e90-7c4a-4b11-9d21-0123456789ab
+              question: Where is my order and why is it late?
+      responses:
+        "200":
+          description: Grounded support answer with structured facts and delay classification
+          headers:
+            X-RateLimit-Bucket:
+              $ref: "#/components/headers/XRateLimitBucket"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/XRateLimitLimit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/XRateLimitRemaining"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SupportAskResponse"
+              example:
+                order_id: 5d2b2e90-7c4a-4b11-9d21-0123456789ab
+                answer: Your order is READY at Spice House. We are waiting for a nearby rider to accept the delivery offer.
+                status: READY
+                delay_reason: NO_RIDER_AVAILABLE
+                delay_summary: Order is ready and waiting for an available nearby rider.
+                eta_minutes: 0.0
+                source: gemini
+                facts:
+                  order:
+                    order_id: 5d2b2e90-7c4a-4b11-9d21-0123456789ab
+                    status: READY
+                    payment_status: PAID
+                    restaurant_id: 2f4a8b1c-7e2d-4c11-9a4e-1b2c3d4e5f60
+                    restaurant_name: Spice House
+                    rider_assigned: false
+                    created_at: "2026-12-25T03:50:00Z"
+                    accepted_at: "2026-12-25T03:50:12Z"
+                    ready_at: "2026-12-25T03:58:00Z"
+                    picked_up_at: null
+                    delivered_at: null
+                    cancelled_at: null
+                    has_pending_offer: false
+                    expired_offer_count: 1
+                  tracking:
+                    rider_assigned: false
+                    rider_lat: null
+                    rider_lng: null
+                    rider_online: null
+                    rider_last_seen_at: null
+                    distance_km: 0.0
+                    eta_seconds: 0
+                    eta_minutes: 0.0
+                  delay:
+                    reason: NO_RIDER_AVAILABLE
+                    summary: Order is ready and waiting for an available nearby rider.
+        "400":
+          $ref: "#/components/responses/BadRequestValidation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    OrderIdPath:
+      name: id
+      in: path
+      required: true
+      description: Order UUID
+      schema:
+        type: string
+        format: uuid
+    RiderIdPath:
+      name: id
+      in: path
+      required: true
+      description: Rider UUID
+      schema:
+        type: string
+        format: uuid
+
+  headers:
+    XRateLimitBucket:
+      description: Matched rate-limit bucket name (`auth`, `orders`, `location`, or `api`)
+      schema:
+        type: string
+        enum: [auth, orders, location, api]
+    XRateLimitLimit:
+      description: Maximum burst capacity of the matched token bucket
+      schema:
+        type: integer
+    XRateLimitRemaining:
+      description: Remaining tokens available in the matched token bucket
+      schema:
+        type: integer
+    RetryAfter:
+      description: Seconds to wait before retrying the request
+      schema:
+        type: integer
+
+  responses:
+    BadRequestValidation:
+      description: Validation failed, malformed JSON, or missing required header/parameter
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            timestamp: "2026-12-25T04:00:00Z"
+            status: 400
+            error: Bad Request
+            message: Validation failed
+            path: /api/orders
+            fieldErrors:
+              items: must not be empty
+    BadRequestParam:
+      description: Invalid path or query parameter format
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            timestamp: "2026-12-25T04:00:00Z"
+            status: 400
+            error: Bad Request
+            message: Invalid value for parameter 'id'
+            path: /api/orders/not-a-uuid
+    Unauthorized:
+      description: Missing, invalid, or expired JWT
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            timestamp: "2026-12-25T04:00:00Z"
+            status: 401
+            error: Unauthorized
+            message: Authentication required
+            path: /api/orders
+    Forbidden:
+      description: Authenticated actor lacks permission for this action or resource
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            timestamp: "2026-12-25T04:00:00Z"
+            status: 403
+            error: Forbidden
+            message: Access denied
+            path: /api/orders/5d2b2e90-7c4a-4b11-9d21-0123456789ab
+    NotFound:
+      description: Requested resource was not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            timestamp: "2026-12-25T04:00:00Z"
+            status: 404
+            error: Not Found
+            message: Order not found
+            path: /api/orders/5d2b2e90-7c4a-4b11-9d21-0123456789ab
+    MethodNotAllowed:
+      description: HTTP method is not supported on this path
+      headers:
+        Allow:
+          description: Comma-separated list of supported HTTP methods
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            timestamp: "2026-12-25T04:00:00Z"
+            status: 405
+            error: Method Not Allowed
+            message: "Method 'DELETE' is not supported. Allowed methods: GET"
+            path: /health
+    NotAcceptable:
+      description: Requested Accept media type is not supported
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            timestamp: "2026-12-25T04:00:00Z"
+            status: 406
+            error: Not Acceptable
+            message: Requested media type is not acceptable
+            path: /api/orders/5d2b2e90-7c4a-4b11-9d21-0123456789ab/track
+    UnsupportedMediaType:
+      description: Unsupported request Content-Type
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            timestamp: "2026-12-25T04:00:00Z"
+            status: 415
+            error: Unsupported Media Type
+            message: "Unsupported Content-Type: text/plain"
+            path: /api/orders
+    TooManyRequests:
+      description: Rate limit exceeded for the matched token bucket
+      headers:
+        X-RateLimit-Bucket:
+          $ref: "#/components/headers/XRateLimitBucket"
+        X-RateLimit-Limit:
+          $ref: "#/components/headers/XRateLimitLimit"
+        X-RateLimit-Remaining:
+          $ref: "#/components/headers/XRateLimitRemaining"
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            timestamp: "2026-12-25T04:00:00Z"
+            status: 429
+            error: Too Many Requests
+            message: Rate limit exceeded for 'orders' bucket. Try again later.
+            path: /api/orders
+    InternalServerError:
+      description: Unexpected internal server error (no stack trace or SQL leaked)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            timestamp: "2026-12-25T04:00:00Z"
+            status: 500
+            error: Internal Server Error
+            message: Internal server error
+            path: /api/orders
+
+  schemas:
+    Role:
+      type: string
+      enum: [CUSTOMER, RESTAURANT, RIDER, ADMIN]
+
+    OrderStatus:
+      type: string
+      enum: [PLACED, ACCEPTED, READY, PICKED_UP, DELIVERED, CANCELLED]
+
+    PaymentStatus:
+      type: string
+      enum: [UNPAID, PAID]
+
+    DeliveryOfferStatus:
+      type: string
+      enum: [PENDING, ACCEPTED, EXPIRED, REJECTED, CANCELLED]
+
+    DelayReason:
+      type: string
+      enum:
+        - ON_TIME
+        - PAYMENT_PENDING
+        - WAITING_FOR_RESTAURANT
+        - NO_RIDER_AVAILABLE
+        - OFFER_TIMED_OUT
+        - RIDER_ASSIGNED_DELAY
+        - RIDER_SILENT
+        - DELIVERED
+        - CANCELLED
+
+    Coordinates:
+      type: object
+      required: [lat, lng]
+      properties:
+        lat:
+          type: number
+          format: double
+          minimum: -90
+          maximum: 90
+        lng:
+          type: number
+          format: double
+          minimum: -180
+          maximum: 180
+
+    ErrorResponse:
+      type: object
+      required: [timestamp, status, error, message, path]
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+        status:
+          type: integer
+        error:
+          type: string
+        message:
+          type: string
+        path:
+          type: string
+        fieldErrors:
+          type: object
+          additionalProperties:
+            type: string
+          description: Present on validation failures (omitted when null)
+
+    HealthResponse:
+      type: object
+      required: [status, postgres, redis]
+      properties:
+        status:
+          type: string
+          enum: [UP, DOWN]
+        postgres:
+          type: string
+          enum: [UP, DOWN]
+        redis:
+          type: string
+          enum: [UP, DOWN]
+
+    RegisterRequest:
+      type: object
+      required: [email, password, name, role]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          minLength: 8
+          maxLength: 100
+        name:
+          type: string
+          maxLength: 120
+        role:
+          $ref: "#/components/schemas/Role"
+        lat:
+          type: number
+          format: double
+          minimum: -90
+          maximum: 90
+          nullable: true
+          description: Required when role is `RESTAURANT`
+        lng:
+          type: number
+          format: double
+          minimum: -180
+          maximum: 180
+          nullable: true
+          description: Required when role is `RESTAURANT`
+        capacity:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: Optional rider order capacity (defaults to `2`)
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+
+    UserResponse:
+      type: object
+      required: [id, email, name, role]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        name:
+          type: string
+        role:
+          $ref: "#/components/schemas/Role"
+
+    AuthResponse:
+      type: object
+      required: [token, user]
+      properties:
+        token:
+          type: string
+          description: Signed HS256 JWT
+        user:
+          $ref: "#/components/schemas/UserResponse"
+
+    SeedActorsRequest:
+      type: object
+      required: [riders, restaurants, customers, near]
+      properties:
+        riders:
+          type: integer
+          minimum: 0
+          maximum: 500
+        restaurants:
+          type: integer
+          minimum: 0
+          maximum: 500
+        customers:
+          type: integer
+          minimum: 0
+          maximum: 500
+        near:
+          $ref: "#/components/schemas/Coordinates"
+        rider_capacity:
+          type: integer
+          minimum: 1
+          maximum: 10
+          nullable: true
+          description: Capacity assigned to each seeded rider (optional)
+
+    SeededActor:
+      type: object
+      required: [id, token]
+      properties:
+        id:
+          type: string
+          format: uuid
+        token:
+          type: string
+
+    SeededRider:
+      type: object
+      required: [id, token, capacity]
+      properties:
+        id:
+          type: string
+          format: uuid
+        token:
+          type: string
+        capacity:
+          type: integer
+
+    SeedActorsResponse:
+      type: object
+      required: [riders, restaurants, customers]
+      properties:
+        riders:
+          type: array
+          items:
+            $ref: "#/components/schemas/SeededRider"
+        restaurants:
+          type: array
+          items:
+            $ref: "#/components/schemas/SeededActor"
+        customers:
+          type: array
+          items:
+            $ref: "#/components/schemas/SeededActor"
+
+    OrderItemRequest:
+      type: object
+      required: [name, quantity, unitPrice]
+      properties:
+        name:
+          type: string
+          maxLength: 200
+        quantity:
+          type: integer
+          minimum: 1
+        unitPrice:
+          type: number
+          format: double
+          minimum: 0.01
+
+    OrderItemResponse:
+      type: object
+      required: [name, quantity, unitPrice]
+      properties:
+        name:
+          type: string
+        quantity:
+          type: integer
+        unitPrice:
+          type: number
+          format: double
+
+    CreateOrderRequest:
+      type: object
+      required: [restaurantId, items, deliveryLocation]
+      properties:
+        restaurantId:
+          type: string
+          format: uuid
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/OrderItemRequest"
+        deliveryLocation:
+          $ref: "#/components/schemas/Coordinates"
+
+    UpdateOrderStatusRequest:
+      type: object
+      required: [status]
+      properties:
+        status:
+          $ref: "#/components/schemas/OrderStatus"
+
+    OrderResponse:
+      type: object
+      required:
+        - id
+        - customerId
+        - restaurantId
+        - status
+        - paymentStatus
+        - total
+        - deliveryLocation
+        - items
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        restaurantId:
+          type: string
+          format: uuid
+        riderId:
+          type: string
+          format: uuid
+          nullable: true
+        batchId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Shared batch UUID when paired with another compatible order on the same route
+        status:
+          $ref: "#/components/schemas/OrderStatus"
+        paymentStatus:
+          $ref: "#/components/schemas/PaymentStatus"
+        total:
+          type: number
+          format: double
+        deliveryLocation:
+          $ref: "#/components/schemas/Coordinates"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrderItemResponse"
+        createdAt:
+          type: string
+          format: date-time
+        acceptedAt:
+          type: string
+          format: date-time
+          nullable: true
+        readyAt:
+          type: string
+          format: date-time
+          nullable: true
+        pickedUpAt:
+          type: string
+          format: date-time
+          nullable: true
+        deliveredAt:
+          type: string
+          format: date-time
+          nullable: true
+        cancelledAt:
+          type: string
+          format: date-time
+          nullable: true
+
+    OrderTrackingEvent:
+      type: object
+      required:
+        - eventType
+        - orderId
+        - status
+        - paymentStatus
+        - riderOnline
+        - distanceKm
+        - etaSeconds
+        - etaMinutes
+        - updatedAt
+      properties:
+        eventType:
+          type: string
+          description: Event kind (e.g. `snapshot`, `status`, or `location`)
+        orderId:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/OrderStatus"
+        paymentStatus:
+          $ref: "#/components/schemas/PaymentStatus"
+        riderId:
+          type: string
+          format: uuid
+          nullable: true
+        riderLocation:
+          allOf:
+            - $ref: "#/components/schemas/Coordinates"
+          nullable: true
+        riderOnline:
+          type: boolean
+        riderLastSeenAt:
+          type: string
+          format: date-time
+          nullable: true
+        distanceKm:
+          type: number
+          format: double
+        etaSeconds:
+          type: integer
+        etaMinutes:
+          type: number
+          format: double
+        updatedAt:
+          type: string
+          format: date-time
+
+    PaymentWebhookData:
+      type: object
+      required: [order_id, amount]
+      properties:
+        order_id:
+          type: string
+          format: uuid
+        amount:
+          type: number
+          format: double
+          minimum: 0.01
+
+    PaymentWebhookEvent:
+      type: object
+      required: [id, type]
+      properties:
+        id:
+          type: string
+          maxLength: 255
+        type:
+          type: string
+          maxLength: 64
+          example: payment.succeeded
+        data:
+          $ref: "#/components/schemas/PaymentWebhookData"
+
+    PaymentWebhookResponse:
+      type: object
+      required: [status, eventId]
+      properties:
+        status:
+          type: string
+          enum: [processed, ignored]
+        eventId:
+          type: string
+        orderId:
+          type: string
+          format: uuid
+          nullable: true
+        orderStatus:
+          allOf:
+            - $ref: "#/components/schemas/OrderStatus"
+          nullable: true
+        paymentStatus:
+          allOf:
+            - $ref: "#/components/schemas/PaymentStatus"
+          nullable: true
+
+    RiderLocationRequest:
+      type: object
+      required: [lat, lng]
+      properties:
+        lat:
+          type: number
+          format: double
+          minimum: -90
+          maximum: 90
+        lng:
+          type: number
+          format: double
+          minimum: -180
+          maximum: 180
+
+    RiderLocationResponse:
+      type: object
+      required: [riderId, lat, lng, updatedAt]
+      properties:
+        riderId:
+          type: string
+          format: uuid
+        lat:
+          type: number
+          format: double
+        lng:
+          type: number
+          format: double
+        updatedAt:
+          type: string
+          format: date-time
+
+    OfferItemResponse:
+      type: object
+      required: [offer_id, order_id]
+      properties:
+        offer_id:
+          type: string
+          format: uuid
+        order_id:
+          type: string
+          format: uuid
+
+    RiderOffersResponse:
+      type: object
+      required: [offers]
+      properties:
+        offers:
+          type: array
+          items:
+            $ref: "#/components/schemas/OfferItemResponse"
+
+    AcceptOfferResponse:
+      type: object
+      required: [offer_id, order_id, rider_id, status]
+      properties:
+        offer_id:
+          type: string
+          format: uuid
+        order_id:
+          type: string
+          format: uuid
+        rider_id:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/DeliveryOfferStatus"
+
+    SurgeStatusResponse:
+      type: object
+      required:
+        - lat
+        - lng
+        - unassignedReadyOrders
+        - onlineNearbyRiders
+        - demandSupplyRatio
+        - surging
+        - activeSearchRadiusKm
+        - surgeThreshold
+        - loadPenaltyKm
+      properties:
+        lat:
+          type: number
+          format: double
+        lng:
+          type: number
+          format: double
+        unassignedReadyOrders:
+          type: integer
+          format: int64
+        onlineNearbyRiders:
+          type: integer
+        demandSupplyRatio:
+          type: number
+          format: double
+        surging:
+          type: boolean
+        activeSearchRadiusKm:
+          type: number
+          format: double
+        surgeThreshold:
+          type: number
+          format: double
+        loadPenaltyKm:
+          type: number
+          format: double
+
+    SupportAskRequest:
+      type: object
+      required: [order_id, question]
+      properties:
+        order_id:
+          type: string
+          format: uuid
+        question:
+          type: string
+          minLength: 1
+          maxLength: 500
+
+    SupportOrderFacts:
+      type: object
+      required:
+        - order_id
+        - status
+        - payment_status
+        - restaurant_id
+        - restaurant_name
+        - rider_assigned
+        - created_at
+        - has_pending_offer
+        - expired_offer_count
+      properties:
+        order_id:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/OrderStatus"
+        payment_status:
+          $ref: "#/components/schemas/PaymentStatus"
+        restaurant_id:
+          type: string
+          format: uuid
+        restaurant_name:
+          type: string
+        rider_assigned:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        accepted_at:
+          type: string
+          format: date-time
+          nullable: true
+        ready_at:
+          type: string
+          format: date-time
+          nullable: true
+        picked_up_at:
+          type: string
+          format: date-time
+          nullable: true
+        delivered_at:
+          type: string
+          format: date-time
+          nullable: true
+        cancelled_at:
+          type: string
+          format: date-time
+          nullable: true
+        has_pending_offer:
+          type: boolean
+        expired_offer_count:
+          type: integer
+          format: int64
+
+    SupportTrackingFacts:
+      type: object
+      required: [rider_assigned, distance_km, eta_seconds, eta_minutes]
+      properties:
+        rider_assigned:
+          type: boolean
+        rider_lat:
+          type: number
+          format: double
+          nullable: true
+        rider_lng:
+          type: number
+          format: double
+          nullable: true
+        rider_online:
+          type: boolean
+          nullable: true
+        rider_last_seen_at:
+          type: string
+          format: date-time
+          nullable: true
+        distance_km:
+          type: number
+          format: double
+        eta_seconds:
+          type: integer
+        eta_minutes:
+          type: number
+          format: double
+
+    SupportDelayClassification:
+      type: object
+      required: [reason, summary]
+      properties:
+        reason:
+          $ref: "#/components/schemas/DelayReason"
+        summary:
+          type: string
+
+    SupportFactsBundle:
+      type: object
+      required: [order, tracking, delay]
+      properties:
+        order:
+          $ref: "#/components/schemas/SupportOrderFacts"
+        tracking:
+          $ref: "#/components/schemas/SupportTrackingFacts"
+        delay:
+          $ref: "#/components/schemas/SupportDelayClassification"
+
+    SupportAskResponse:
+      type: object
+      required:
+        - order_id
+        - answer
+        - status
+        - delay_reason
+        - delay_summary
+        - eta_minutes
+        - source
+        - facts
+      properties:
+        order_id:
+          type: string
+          format: uuid
+        answer:
+          type: string
+        status:
+          $ref: "#/components/schemas/OrderStatus"
+        delay_reason:
+          $ref: "#/components/schemas/DelayReason"
+        delay_summary:
+          type: string
+        eta_minutes:
+          type: number
+          format: double
+        source:
+          type: string
+          enum: [gemini, template]
+        facts:
+          $ref: "#/components/schemas/SupportFactsBundle"
