@@ -50,9 +50,9 @@ public class SecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .exceptionHandling(ex -> ex
                         .authenticationEntryPoint((request, response, authException) ->
-                                writeError(response, HttpStatus.UNAUTHORIZED, "Authentication required", request.getRequestURI()))
+                                writeError(response, HttpStatus.UNAUTHORIZED, "Authentication required"))
                         .accessDeniedHandler((request, response, accessDeniedException) ->
-                                writeError(response, HttpStatus.FORBIDDEN, "Access denied", request.getRequestURI())))
+                                writeError(response, HttpStatus.FORBIDDEN, "Access denied")))
                 .authorizeHttpRequests(auth -> auth
                         // Spring Security 6 re-dispatches SseEmitter.complete() as ASYNC without the auth context.
                         .dispatcherTypeMatchers(DispatcherType.ASYNC).permitAll()
@@ -60,6 +60,7 @@ public class SecurityConfig {
                                 "/health",
                                 "/auth/register",
                                 "/auth/login",
+                                "/auth/logout",
                                 "/api/payments/webhook",
                                 "/api/eval/actors",
                                 "/docs",
@@ -86,10 +87,10 @@ public class SecurityConfig {
         return new BCryptPasswordEncoder();
     }
 
-    private void writeError(HttpServletResponse response, HttpStatus status, String message, String path)
+    private void writeError(HttpServletResponse response, HttpStatus status, String message)
             throws IOException {
         response.setStatus(status.value());
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-        objectMapper.writeValue(response.getOutputStream(), ErrorResponse.of(status, message, path));
+        objectMapper.writeValue(response.getOutputStream(), ErrorResponse.of(status, message));
     }
 }

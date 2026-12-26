@@ -40,66 +40,58 @@ public class GlobalExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
     @ExceptionHandler(ApiException.class)
-    public ResponseEntity<ErrorResponse> handleApiException(ApiException ex, HttpServletRequest request) {
-        return build(ex.getStatus(), ex.getMessage(), request.getRequestURI());
+    public ResponseEntity<ErrorResponse> handleApiException(ApiException ex) {
+        return build(ex.getStatus(), ex.getMessage());
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
-    public ResponseEntity<ErrorResponse> handleValidation(MethodArgumentNotValidException ex, HttpServletRequest request) {
+    public ResponseEntity<ErrorResponse> handleValidation(MethodArgumentNotValidException ex) {
         Map<String, String> fieldErrors = new LinkedHashMap<>();
         for (FieldError err : ex.getBindingResult().getFieldErrors()) {
             fieldErrors.putIfAbsent(err.getField(), err.getDefaultMessage());
         }
-        ErrorResponse body = ErrorResponse.of(
-                HttpStatus.BAD_REQUEST, "Validation failed", request.getRequestURI(), fieldErrors);
+        ErrorResponse body = ErrorResponse.of(HttpStatus.BAD_REQUEST, "Validation failed", fieldErrors);
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(body);
     }
 
     @ExceptionHandler(ConstraintViolationException.class)
-    public ResponseEntity<ErrorResponse> handleConstraintViolation(
-            ConstraintViolationException ex, HttpServletRequest request) {
+    public ResponseEntity<ErrorResponse> handleConstraintViolation(ConstraintViolationException ex) {
         Map<String, String> fieldErrors = new LinkedHashMap<>();
         ex.getConstraintViolations().forEach(v ->
                 fieldErrors.putIfAbsent(v.getPropertyPath().toString(), v.getMessage()));
-        ErrorResponse body = ErrorResponse.of(
-                HttpStatus.BAD_REQUEST, "Validation failed", request.getRequestURI(), fieldErrors);
+        ErrorResponse body = ErrorResponse.of(HttpStatus.BAD_REQUEST, "Validation failed", fieldErrors);
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(body);
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
-    public ResponseEntity<ErrorResponse> handleUnreadableBody(
-            HttpMessageNotReadableException ex, HttpServletRequest request) {
-        return build(HttpStatus.BAD_REQUEST, "Malformed JSON request body", request.getRequestURI());
+    public ResponseEntity<ErrorResponse> handleUnreadableBody(HttpMessageNotReadableException ex) {
+        return build(HttpStatus.BAD_REQUEST, "Malformed JSON request body");
     }
 
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
-    public ResponseEntity<ErrorResponse> handleTypeMismatch(
-            MethodArgumentTypeMismatchException ex, HttpServletRequest request) {
+    public ResponseEntity<ErrorResponse> handleTypeMismatch(MethodArgumentTypeMismatchException ex) {
         String message = "Invalid value for parameter '" + ex.getName() + "'";
-        return build(HttpStatus.BAD_REQUEST, message, request.getRequestURI());
+        return build(HttpStatus.BAD_REQUEST, message);
     }
 
     @ExceptionHandler(MissingRequestHeaderException.class)
-    public ResponseEntity<ErrorResponse> handleMissingHeader(
-            MissingRequestHeaderException ex, HttpServletRequest request) {
+    public ResponseEntity<ErrorResponse> handleMissingHeader(MissingRequestHeaderException ex) {
         String message = "Missing required header: " + ex.getHeaderName();
-        return build(HttpStatus.BAD_REQUEST, message, request.getRequestURI());
+        return build(HttpStatus.BAD_REQUEST, message);
     }
 
     @ExceptionHandler(MissingServletRequestParameterException.class)
-    public ResponseEntity<ErrorResponse> handleMissingParam(
-            MissingServletRequestParameterException ex, HttpServletRequest request) {
+    public ResponseEntity<ErrorResponse> handleMissingParam(MissingServletRequestParameterException ex) {
         String message = "Missing required parameter: " + ex.getParameterName();
-        return build(HttpStatus.BAD_REQUEST, message, request.getRequestURI());
+        return build(HttpStatus.BAD_REQUEST, message);
     }
 
     @ExceptionHandler(HandlerMethodValidationException.class)
-    public ResponseEntity<ErrorResponse> handleMethodValidation(
-            HandlerMethodValidationException ex, HttpServletRequest request) {
+    public ResponseEntity<ErrorResponse> handleMethodValidation(HandlerMethodValidationException ex) {
         Map<String, String> fieldErrors = new LinkedHashMap<>();
         for (ParameterValidationResult result : ex.getParameterValidationResults()) {
             String paramName = result.getMethodParameter().getParameterName();
@@ -112,16 +104,14 @@ public class GlobalExceptionHandler {
                 fieldErrors.putIfAbsent(key, message);
             }
         }
-        ErrorResponse body = ErrorResponse.of(
-                HttpStatus.BAD_REQUEST, "Validation failed", request.getRequestURI(), fieldErrors);
+        ErrorResponse body = ErrorResponse.of(HttpStatus.BAD_REQUEST, "Validation failed", fieldErrors);
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(body);
     }
 
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
-    public ResponseEntity<ErrorResponse> handleMethodNotSupported(
-            HttpRequestMethodNotSupportedException ex, HttpServletRequest request) {
+    public ResponseEntity<ErrorResponse> handleMethodNotSupported(HttpRequestMethodNotSupportedException ex) {
         Set<HttpMethod> allowed = ex.getSupportedHttpMethods();
         String message = "Method '" + ex.getMethod() + "' is not supported";
         ResponseEntity.BodyBuilder builder = ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
@@ -134,29 +124,27 @@ public class GlobalExceptionHandler {
             message = message + ". Allowed methods: " + allowedList;
             builder.allow(allowed.toArray(HttpMethod[]::new));
         }
-        return builder.body(ErrorResponse.of(HttpStatus.METHOD_NOT_ALLOWED, message, request.getRequestURI()));
+        return builder.body(ErrorResponse.of(HttpStatus.METHOD_NOT_ALLOWED, message));
     }
 
     @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
-    public ResponseEntity<ErrorResponse> handleMediaTypeNotSupported(
-            HttpMediaTypeNotSupportedException ex, HttpServletRequest request) {
+    public ResponseEntity<ErrorResponse> handleMediaTypeNotSupported(HttpMediaTypeNotSupportedException ex) {
         String message = (ex.getContentType() != null)
                 ? "Unsupported Content-Type: " + ex.getContentType()
                 : "Unsupported Content-Type";
-        return build(HttpStatus.UNSUPPORTED_MEDIA_TYPE, message, request.getRequestURI());
+        return build(HttpStatus.UNSUPPORTED_MEDIA_TYPE, message);
     }
 
     @ExceptionHandler(HttpMediaTypeNotAcceptableException.class)
-    public ResponseEntity<ErrorResponse> handleMediaTypeNotAcceptable(
-            HttpMediaTypeNotAcceptableException ex, HttpServletRequest request) {
-        return build(HttpStatus.NOT_ACCEPTABLE, "Requested media type is not acceptable", request.getRequestURI());
+    public ResponseEntity<ErrorResponse> handleMediaTypeNotAcceptable(HttpMediaTypeNotAcceptableException ex) {
+        return build(HttpStatus.NOT_ACCEPTABLE, "Requested media type is not acceptable");
     }
 
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<ErrorResponse> handleDataIntegrityViolation(
             DataIntegrityViolationException ex, HttpServletRequest request) {
         log.warn("Data integrity violation on {} {}: {}", request.getMethod(), request.getRequestURI(), ex.getMessage());
-        return build(HttpStatus.CONFLICT, "Request conflicts with existing data", request.getRequestURI());
+        return build(HttpStatus.CONFLICT, "Request conflicts with existing data");
     }
 
     @ExceptionHandler(AsyncRequestNotUsableException.class)
@@ -166,18 +154,18 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler(AuthenticationException.class)
-    public ResponseEntity<ErrorResponse> handleAuthentication(AuthenticationException ex, HttpServletRequest request) {
-        return build(HttpStatus.UNAUTHORIZED, "Authentication required", request.getRequestURI());
+    public ResponseEntity<ErrorResponse> handleAuthentication(AuthenticationException ex) {
+        return build(HttpStatus.UNAUTHORIZED, "Authentication required");
     }
 
     @ExceptionHandler(AccessDeniedException.class)
-    public ResponseEntity<ErrorResponse> handleAccessDenied(AccessDeniedException ex, HttpServletRequest request) {
-        return build(HttpStatus.FORBIDDEN, "Access denied", request.getRequestURI());
+    public ResponseEntity<ErrorResponse> handleAccessDenied(AccessDeniedException ex) {
+        return build(HttpStatus.FORBIDDEN, "Access denied");
     }
 
     @ExceptionHandler(NoResourceFoundException.class)
-    public ResponseEntity<ErrorResponse> handleNotFound(NoResourceFoundException ex, HttpServletRequest request) {
-        return build(HttpStatus.NOT_FOUND, "Resource not found", request.getRequestURI());
+    public ResponseEntity<ErrorResponse> handleNotFound(NoResourceFoundException ex) {
+        return build(HttpStatus.NOT_FOUND, "Resource not found");
     }
 
     @ExceptionHandler(Exception.class)
@@ -189,12 +177,12 @@ public class GlobalExceptionHandler {
             return null;
         }
         log.error("Unhandled exception on {} {}", request.getMethod(), request.getRequestURI(), ex);
-        return build(HttpStatus.INTERNAL_SERVER_ERROR, "Internal server error", request.getRequestURI());
+        return build(HttpStatus.INTERNAL_SERVER_ERROR, "Internal server error");
     }
 
-    private ResponseEntity<ErrorResponse> build(HttpStatus status, String message, String path) {
+    private ResponseEntity<ErrorResponse> build(HttpStatus status, String message) {
         return ResponseEntity.status(status)
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(ErrorResponse.of(status, message, path));
+                .body(ErrorResponse.of(status, message));
     }
 }

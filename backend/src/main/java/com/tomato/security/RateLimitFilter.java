@@ -75,8 +75,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
                     response.getOutputStream(),
                     ErrorResponse.of(
                             HttpStatus.TOO_MANY_REQUESTS,
-                            "Rate limit exceeded for '" + result.bucket() + "' bucket. Try again later.",
-                            path));
+                            "Rate limit exceeded for '" + result.bucket() + "' bucket. Try again later."));
             return;
         }
 

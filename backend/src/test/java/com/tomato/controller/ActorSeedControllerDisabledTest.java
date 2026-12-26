@@ -33,7 +33,6 @@ class ActorSeedControllerDisabledTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}"))
                 .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.status").value(404))
-                .andExpect(jsonPath("$.path").value("/api/eval/actors"));
+                .andExpect(jsonPath("$.status").value(404));
     }
 }

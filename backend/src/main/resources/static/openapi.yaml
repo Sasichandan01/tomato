@@ -9,9 +9,13 @@ info:
     surge-aware assignment.
 
     ### Authentication
-    Most endpoints require a Bearer JWT (`Authorization: Bearer <token>`) obtained
-    from `POST /auth/register`, `POST /auth/login`, or `POST /api/eval/actors`.
-    Endpoints that do not require JWT explicitly declare `security: []`.
+    Most endpoints require a JWT obtained from `POST /auth/register`, `POST /auth/login`,
+    or `POST /api/eval/actors`. `POST /auth/register` and `POST /auth/login` set the JWT
+    only in an `HttpOnly` cookie (`access_token` by default) and return only the user
+    profile in the JSON body (no token field). Protected endpoints accept either the
+    `access_token` cookie or `Authorization: Bearer <token>` (Bearer header takes precedence
+    when present). Call `POST /auth/logout` to clear the cookie. Endpoints that do not
+    require JWT explicitly declare `security: []`.
 
     ### Rate Limiting
     Token-bucket rate limiting is applied per authenticated user ID (or client IP on
@@ -51,6 +55,7 @@ tags:
 
 security:
   - bearerAuth: []
+  - cookieAuth: []
 
 paths:
   /health:
@@ -128,8 +133,12 @@ paths:
                   capacity: 2
       responses:
         "201":
-          description: Account created and JWT issued
+          description: Account created and JWT issued via `HttpOnly` cookie
           headers:
+            Set-Cookie:
+              description: Sets the `HttpOnly` JWT cookie (`access_token`)
+              schema:
+                type: string
             X-RateLimit-Bucket:
               $ref: "#/components/headers/XRateLimitBucket"
             X-RateLimit-Limit:
@@ -139,7 +148,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AuthResponse"
+                $ref: "#/components/schemas/UserResponse"
         "400":
           $ref: "#/components/responses/BadRequestValidation"
         "403":
@@ -153,11 +162,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
               example:
-                timestamp: "2026-12-25T04:00:00Z"
                 status: 409
                 error: Conflict
                 message: Email is already registered
-                path: /auth/register
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
         "429":
@@ -183,8 +190,12 @@ paths:
               password: strongpassword123
       responses:
         "200":
-          description: Authenticated successfully
+          description: Authenticated successfully; JWT issued via `HttpOnly` cookie
           headers:
+            Set-Cookie:
+              description: Sets the `HttpOnly` JWT cookie (`access_token`)
+              schema:
+                type: string
             X-RateLimit-Bucket:
               $ref: "#/components/headers/XRateLimitBucket"
             X-RateLimit-Limit:
@@ -194,7 +205,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AuthResponse"
+                $ref: "#/components/schemas/UserResponse"
         "400":
           $ref: "#/components/responses/BadRequestValidation"
         "401":
@@ -204,15 +215,35 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
               example:
-                timestamp: "2026-12-25T04:00:00Z"
                 status: 401
                 error: Unauthorized
                 message: Invalid email or password
-                path: /auth/login
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Clear authentication cookie
+      description: Clears the `HttpOnly` JWT cookie (`Max-Age=0`). Does not require authentication. Rate-limit bucket `auth`.
+      operationId: logout
+      security: []
+      responses:
+        "204":
+          description: Auth cookie cleared
+          headers:
+            Set-Cookie:
+              description: Expires the `HttpOnly` JWT cookie (`access_token=; Max-Age=0`)
+              schema:
+                type: string
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
         "429":
           $ref: "#/components/responses/TooManyRequests"
         "500":
@@ -255,8 +286,10 @@ paths:
       summary: Seed evaluation actors and JWTs
       description: |
         Creates riders, restaurants, and customers near `(near.lat, near.lng)` and
-        returns freshly signed JWTs. Available only when `EVAL_ACTORS_ENABLED=true`
-        (otherwise returns `404`). Not rate-limited.
+        returns freshly signed JWTs. Also sets the `HttpOnly` `access_token` cookie
+        to the first seeded customer's JWT (falling back to the first restaurant, then
+        first rider if no customers were requested). Available only when
+        `EVAL_ACTORS_ENABLED=true` (otherwise returns `404`). Not rate-limited.
       operationId: seedActors
       security: []
       requestBody:
@@ -276,6 +309,11 @@ paths:
       responses:
         "200":
           description: Actors created with JWT tokens
+          headers:
+            Set-Cookie:
+              description: Sets the `HttpOnly` JWT cookie (`access_token`) for the first seeded customer (or restaurant/rider fallback)
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -289,11 +327,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
               example:
-                timestamp: "2026-12-25T04:00:00Z"
                 status: 404
                 error: Not Found
                 message: Resource not found
-                path: /api/eval/actors
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
         "415":
@@ -378,11 +414,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
               example:
-                timestamp: "2026-12-25T04:00:00Z"
                 status: 404
                 error: Not Found
                 message: Restaurant not found
-                path: /api/orders
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
         "415":
@@ -394,11 +428,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
               example:
-                timestamp: "2026-12-25T04:00:00Z"
                 status: 422
                 error: Unprocessable Entity
                 message: Idempotency-Key was already used with a different request body
-                path: /api/orders
         "429":
           $ref: "#/components/responses/TooManyRequests"
         "500":
@@ -494,11 +526,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
               example:
-                timestamp: "2026-12-25T04:00:00Z"
                 status: 409
                 error: Conflict
                 message: Cannot transition order from PLACED to READY
-                path: /api/orders/5d2b2e90-7c4a-4b11-9d21-0123456789ab/status
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
         "429":
@@ -630,11 +660,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
               example:
-                timestamp: "2026-12-25T04:00:00Z"
                 status: 400
                 error: Bad Request
                 message: Payment amount does not match order total
-                path: /api/payments/webhook
         "401":
           description: Missing, malformed, invalid, or stale `X-Signature` header
           content:
@@ -642,11 +670,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
               example:
-                timestamp: "2026-12-25T04:00:00Z"
                 status: 401
                 error: Unauthorized
                 message: Invalid webhook signature
-                path: /api/payments/webhook
         "404":
           description: Referenced order not found
           content:
@@ -654,11 +680,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
               example:
-                timestamp: "2026-12-25T04:00:00Z"
                 status: 404
                 error: Not Found
                 message: Order not found
-                path: /api/payments/webhook
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
         "409":
@@ -668,11 +692,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
               example:
-                timestamp: "2026-12-25T04:00:00Z"
                 status: 409
                 error: Conflict
                 message: Duplicate payment event
-                path: /api/payments/webhook
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
         "500":
@@ -728,11 +750,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
               example:
-                timestamp: "2026-12-25T04:00:00Z"
                 status: 404
                 error: Not Found
                 message: Rider not found
-                path: /api/riders/9a7b6c5d-4e3f-2a1b-0c9d-8e7f6a5b4c3d/location
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
         "415":
@@ -784,11 +804,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
               example:
-                timestamp: "2026-12-25T04:00:00Z"
                 status: 404
                 error: Not Found
                 message: Rider not found
-                path: /api/riders/9a7b6c5d-4e3f-2a1b-0c9d-8e7f6a5b4c3d/offers
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
         "429":
@@ -853,11 +871,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
               example:
-                timestamp: "2026-12-25T04:00:00Z"
                 status: 404
                 error: Not Found
                 message: Rider not found
-                path: /api/riders/9a7b6c5d-4e3f-2a1b-0c9d-8e7f6a5b4c3d/offers/11111111-2222-3333-4444-555555555555/accept
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
         "409":
@@ -867,11 +883,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
               example:
-                timestamp: "2026-12-25T04:00:00Z"
                 status: 409
                 error: Conflict
                 message: Offer is no longer available or has expired
-                path: /api/riders/9a7b6c5d-4e3f-2a1b-0c9d-8e7f6a5b4c3d/offers/11111111-2222-3333-4444-555555555555/accept
         "429":
           $ref: "#/components/responses/TooManyRequests"
         "500":
@@ -1040,6 +1054,10 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: access_token
 
   parameters:
     OrderIdPath:
@@ -1086,11 +1104,9 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
           example:
-            timestamp: "2026-12-25T04:00:00Z"
             status: 400
             error: Bad Request
             message: Validation failed
-            path: /api/orders
             fieldErrors:
               items: must not be empty
     BadRequestParam:
@@ -1100,11 +1116,9 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
           example:
-            timestamp: "2026-12-25T04:00:00Z"
             status: 400
             error: Bad Request
             message: Invalid value for parameter 'id'
-            path: /api/orders/not-a-uuid
     Unauthorized:
       description: Missing, invalid, or expired JWT
       content:
@@ -1112,11 +1126,9 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
           example:
-            timestamp: "2026-12-25T04:00:00Z"
             status: 401
             error: Unauthorized
             message: Authentication required
-            path: /api/orders
     Forbidden:
       description: Authenticated actor lacks permission for this action or resource
       content:
@@ -1124,11 +1136,9 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
           example:
-            timestamp: "2026-12-25T04:00:00Z"
             status: 403
             error: Forbidden
             message: Access denied
-            path: /api/orders/5d2b2e90-7c4a-4b11-9d21-0123456789ab
     NotFound:
       description: Requested resource was not found
       content:
@@ -1136,11 +1146,9 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
           example:
-            timestamp: "2026-12-25T04:00:00Z"
             status: 404
             error: Not Found
             message: Order not found
-            path: /api/orders/5d2b2e90-7c4a-4b11-9d21-0123456789ab
     MethodNotAllowed:
       description: HTTP method is not supported on this path
       headers:
@@ -1153,11 +1161,9 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
           example:
-            timestamp: "2026-12-25T04:00:00Z"
             status: 405
             error: Method Not Allowed
             message: "Method 'DELETE' is not supported. Allowed methods: GET"
-            path: /health
     NotAcceptable:
       description: Requested Accept media type is not supported
       content:
@@ -1165,11 +1171,9 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
           example:
-            timestamp: "2026-12-25T04:00:00Z"
             status: 406
             error: Not Acceptable
             message: Requested media type is not acceptable
-            path: /api/orders/5d2b2e90-7c4a-4b11-9d21-0123456789ab/track
     UnsupportedMediaType:
       description: Unsupported request Content-Type
       content:
@@ -1177,11 +1181,9 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
           example:
-            timestamp: "2026-12-25T04:00:00Z"
             status: 415
             error: Unsupported Media Type
             message: "Unsupported Content-Type: text/plain"
-            path: /api/orders
     TooManyRequests:
       description: Rate limit exceeded for the matched token bucket
       headers:
@@ -1198,11 +1200,9 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
           example:
-            timestamp: "2026-12-25T04:00:00Z"
             status: 429
             error: Too Many Requests
             message: Rate limit exceeded for 'orders' bucket. Try again later.
-            path: /api/orders
     InternalServerError:
       description: Unexpected internal server error (no stack trace or SQL leaked)
       content:
@@ -1210,11 +1210,9 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
           example:
-            timestamp: "2026-12-25T04:00:00Z"
             status: 500
             error: Internal Server Error
             message: Internal server error
-            path: /api/orders
 
   schemas:
     Role:
@@ -1263,18 +1261,13 @@ components:
 
     ErrorResponse:
       type: object
-      required: [timestamp, status, error, message, path]
+      required: [status, error, message]
       properties:
-        timestamp:
-          type: string
-          format: date-time
         status:
           type: integer
         error:
           type: string
         message:
-          type: string
-        path:
           type: string
         fieldErrors:
           type: object
@@ -1356,16 +1349,6 @@ components:
           type: string
         role:
           $ref: "#/components/schemas/Role"
-
-    AuthResponse:
-      type: object
-      required: [token, user]
-      properties:
-        token:
-          type: string
-          description: Signed HS256 JWT
-        user:
-          $ref: "#/components/schemas/UserResponse"
 
     SeedActorsRequest:
       type: object

@@ -23,6 +23,7 @@ import com.tomato.security.AuthenticatedUser;
 import com.tomato.security.JwtAuthenticationFilter;
 import com.tomato.security.JwtService;
 import com.tomato.service.OrderService;
+import jakarta.servlet.http.Cookie;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
@@ -259,5 +260,22 @@ class OrderControllerTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.status").value(409))
                 .andExpect(jsonPath("$.message").value("Order cannot be accepted before payment"));
+    }
+
+    @Test
+    void getOrderAuthenticatesUsingCookieWithoutAuthorizationHeader() throws Exception {
+        UUID customerId = UUID.randomUUID();
+        UUID restaurantId = UUID.randomUUID();
+        UUID orderId = UUID.randomUUID();
+        String token = jwtService.generateToken(customerId, Role.CUSTOMER);
+
+        when(orderService.getOrder(eq(orderId), any(AuthenticatedUser.class)))
+                .thenReturn(sampleOrderResponse(orderId, customerId, restaurantId, OrderStatus.PLACED));
+
+        mockMvc.perform(get("/api/orders/" + orderId)
+                        .cookie(new Cookie("access_token", token)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(orderId.toString()))
+                .andExpect(jsonPath("$.status").value("PLACED"));
     }
 }

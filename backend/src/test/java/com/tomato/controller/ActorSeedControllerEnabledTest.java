@@ -1,8 +1,10 @@
 package com.tomato.controller;
 
+import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -21,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -67,6 +70,10 @@ class ActorSeedControllerEnabledTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body))
                 .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.SET_COOKIE, containsString("access_token=cust-jwt")))
+                .andExpect(header().string(HttpHeaders.SET_COOKIE, containsString("HttpOnly")))
+                .andExpect(header().string(HttpHeaders.SET_COOKIE, containsString("SameSite=Lax")))
+                .andExpect(header().string(HttpHeaders.SET_COOKIE, containsString("Path=/")))
                 .andExpect(jsonPath("$.riders[0].id").value(riderId.toString()))
                 .andExpect(jsonPath("$.riders[0].token").value("rider-jwt"))
                 .andExpect(jsonPath("$.riders[0].capacity").value(2))
@@ -74,5 +81,32 @@ class ActorSeedControllerEnabledTest {
                 .andExpect(jsonPath("$.restaurants[0].token").value("rest-jwt"))
                 .andExpect(jsonPath("$.customers[0].id").value(custId.toString()))
                 .andExpect(jsonPath("$.customers[0].token").value("cust-jwt"));
+    }
+
+    @Test
+    void fallsBackToRestaurantThenRiderTokenForCookieWhenNoCustomers() throws Exception {
+        UUID restId = UUID.randomUUID();
+        when(actorSeedService.seedActors(any(SeedActorsRequest.class)))
+                .thenReturn(new SeedActorsResponse(
+                        List.of(new SeededRider(UUID.randomUUID(), "rider-jwt", 2)),
+                        List.of(new SeededActor(restId, "rest-jwt")),
+                        List.of()
+                ));
+
+        String body = """
+                {
+                  "riders": 1,
+                  "restaurants": 1,
+                  "customers": 0,
+                  "near": {"lat": 12.9716, "lng": 77.5946},
+                  "rider_capacity": 2
+                }
+                """;
+
+        mockMvc.perform(post("/api/eval/actors")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.SET_COOKIE, containsString("access_token=rest-jwt")));
     }
 }

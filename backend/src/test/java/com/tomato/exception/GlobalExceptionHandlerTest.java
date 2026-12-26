@@ -109,9 +109,7 @@ class GlobalExceptionHandlerTest {
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
                 .andExpect(jsonPath("$.status").value(400))
                 .andExpect(jsonPath("$.error").value("Bad Request"))
-                .andExpect(jsonPath("$.message").value("Missing required parameter: lat"))
-                .andExpect(jsonPath("$.path").value("/test/param"))
-                .andExpect(jsonPath("$.timestamp").exists());
+                .andExpect(jsonPath("$.message").value("Missing required parameter: lat"));
     }
 
     @Test
@@ -120,8 +118,7 @@ class GlobalExceptionHandlerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
                 .andExpect(jsonPath("$.status").value(400))
-                .andExpect(jsonPath("$.message").value("Missing required header: Idempotency-Key"))
-                .andExpect(jsonPath("$.path").value("/test/header"));
+                .andExpect(jsonPath("$.message").value("Missing required header: Idempotency-Key"));
     }
 
     @Test
@@ -187,8 +184,7 @@ class GlobalExceptionHandlerTest {
                 .andExpect(header().string(HttpHeaders.ALLOW, Matchers.containsString("GET")))
                 .andExpect(jsonPath("$.status").value(405))
                 .andExpect(jsonPath("$.error").value("Method Not Allowed"))
-                .andExpect(jsonPath("$.message").value(Matchers.containsString("DELETE")))
-                .andExpect(jsonPath("$.path").value("/test/param"));
+                .andExpect(jsonPath("$.message").value(Matchers.containsString("DELETE")));
     }
 
     @Test
@@ -200,8 +196,7 @@ class GlobalExceptionHandlerTest {
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
                 .andExpect(jsonPath("$.status").value(415))
                 .andExpect(jsonPath("$.error").value("Unsupported Media Type"))
-                .andExpect(jsonPath("$.message").value(Matchers.containsString("text/plain")))
-                .andExpect(jsonPath("$.path").value("/test/body"));
+                .andExpect(jsonPath("$.message").value(Matchers.containsString("text/plain")));
     }
 
     @Test
@@ -210,8 +205,7 @@ class GlobalExceptionHandlerTest {
                 .andExpect(status().isNotAcceptable())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
                 .andExpect(jsonPath("$.status").value(406))
-                .andExpect(jsonPath("$.error").value("Not Acceptable"))
-                .andExpect(jsonPath("$.path").value("/test/json-only"));
+                .andExpect(jsonPath("$.error").value("Not Acceptable"));
     }
 
     @Test

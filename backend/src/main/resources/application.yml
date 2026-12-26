@@ -38,6 +38,9 @@ app:
   jwt:
     secret: ${JWT_SECRET:}
     expiration-minutes: ${JWT_EXPIRATION_MINUTES:1440}
+    cookie-name: ${JWT_COOKIE_NAME:access_token}
+    cookie-secure: ${JWT_COOKIE_SECURE:false}
+    cookie-same-site: ${JWT_COOKIE_SAME_SITE:Lax}
   eval:
     actors-enabled: ${EVAL_ACTORS_ENABLED:false}
   admin:

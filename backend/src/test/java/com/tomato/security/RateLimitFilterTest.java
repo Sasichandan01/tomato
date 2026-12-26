@@ -64,8 +64,10 @@ class RateLimitFilterTest {
 
         JsonNode body = objectMapper.readTree(response.getContentAsString());
         assertThat(body.path("status").asInt()).isEqualTo(429);
+        assertThat(body.path("error").asText()).isEqualTo("Too Many Requests");
         assertThat(body.path("message").asText()).contains("auth");
-        assertThat(body.path("path").asText()).isEqualTo("/auth/login");
+        assertThat(body.has("timestamp")).isFalse();
+        assertThat(body.has("path")).isFalse();
     }
 
     @Test

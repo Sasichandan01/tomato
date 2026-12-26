@@ -104,13 +104,14 @@ class OpenApiDocsIntegrationTest {
 
         Map<String, Object> components = (Map<String, Object>) root.get("components");
         Map<String, Object> securitySchemes = (Map<String, Object>) components.get("securitySchemes");
-        assertThat(securitySchemes).containsKey("bearerAuth");
+        assertThat(securitySchemes).containsKeys("bearerAuth", "cookieAuth");
 
         Map<String, Object> paths = (Map<String, Object>) root.get("paths");
         assertThat(paths).containsKeys(
                 "/health",
                 "/auth/register",
                 "/auth/login",
+                "/auth/logout",
                 "/auth/me",
                 "/api/eval/actors",
                 "/api/orders",
@@ -123,7 +124,7 @@ class OpenApiDocsIntegrationTest {
                 "/api/riders/{id}/offers/{offerId}/accept",
                 "/api/dispatch/surge",
                 "/api/support/ask");
-        assertThat(paths).hasSize(15);
+        assertThat(paths).hasSize(16);
 
         assertResponseCodes(paths, "/health", "get", "200", "405", "503");
         assertResponseCodes(paths, "/auth/register", "post", "201", "400", "403", "409", "429");

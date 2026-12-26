@@ -1,5 +1,6 @@
 # Build outputs
 target/
+postman/
 backend/target/
 *.jar
 *.war

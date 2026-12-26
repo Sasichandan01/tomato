@@ -5,8 +5,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.tomato.entity.Role;
 import io.jsonwebtoken.JwtException;
+import java.time.Duration;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.ResponseCookie;
 
 class JwtServiceTest {
 
@@ -38,5 +40,32 @@ class JwtServiceTest {
         assertThatThrownBy(() -> new JwtService("too-short", 60))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("32 bytes");
+    }
+
+    @Test
+    void buildsAndClearsHttpOnlyAuthCookie() {
+        JwtService jwtService = new JwtService(TEST_SECRET, 60, "access_token", true, "Lax");
+
+        ResponseCookie authCookie = jwtService.buildAuthCookie("jwt-value");
+        assertThat(authCookie.getName()).isEqualTo("access_token");
+        assertThat(authCookie.getValue()).isEqualTo("jwt-value");
+        assertThat(authCookie.isHttpOnly()).isTrue();
+        assertThat(authCookie.isSecure()).isTrue();
+        assertThat(authCookie.getSameSite()).isEqualTo("Lax");
+        assertThat(authCookie.getPath()).isEqualTo("/");
+        assertThat(authCookie.getMaxAge()).isEqualTo(Duration.ofMinutes(60));
+
+        ResponseCookie cleared = jwtService.clearAuthCookie();
+        assertThat(cleared.getName()).isEqualTo("access_token");
+        assertThat(cleared.getValue()).isEmpty();
+        assertThat(cleared.isHttpOnly()).isTrue();
+        assertThat(cleared.getMaxAge()).isEqualTo(Duration.ZERO);
+    }
+
+    @Test
+    void rejectsSameSiteNoneWithoutSecure() {
+        assertThatThrownBy(() -> new JwtService(TEST_SECRET, 60, "access_token", false, "None"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("cookie-secure");
     }
 }
