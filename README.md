@@ -2,7 +2,7 @@
 
 Backend service for real-time food delivery order lifecycle, signed payment webhooks, Redis GEO rider tracking, race-safe asynchronous dispatch, SSE live tracking with updating ETA, grounded AI support, rate limiting, same-route batching, and surge-aware assignment.
 
-> **Live URL:** _Pending final EC2 startup (`https://13.205.87.56.sslip.io`)_  
+> **Live URL:** https://13.205.87.56.sslip.io  
 > **API Docs (Swagger UI):** `/docs` (OpenAPI YAML spec at `/openapi.yaml`)  
 > **Architecture & Data Model:** [ARCHITECTURE.md](ARCHITECTURE.md)
 
@@ -247,7 +247,7 @@ Verify:
 | **Bonus** | Same-route order batching (up to 2 orders) | Done | `RouteBatchingService`, `V6__order_batching.sql` |
 | **Bonus** | Surge-aware dispatch & admin observability | Done | `SurgeEvaluator`, `GET /api/dispatch/surge` |
 | **Docs** | OpenAPI 3.0.3 YAML spec + Swagger UI at `/docs` | Done | `static/openapi.yaml`, `OpenApiDocsIntegrationTest` |
-| **Deploy** | Docker + Compose + Caddy HTTPS (AWS EC2 Mumbai) | Ready | `backend/Dockerfile`, `docker-compose.prod.yml`, `Caddyfile` |
+| **Deploy** | Docker + Compose + Caddy HTTPS (AWS EC2 Mumbai) | Done | `backend/Dockerfile`, `docker-compose.prod.yml`, `Caddyfile` |
 
 ---
 
@@ -331,6 +331,10 @@ Pass criteria printed at the end:
 Recorded local baseline results (prior to adding rate limiting, batching, and surge):
 - **200 orders / 100 riders (burst):** passed in `10.97 s` — `0` double assignments, `0` capacity violations (`p50=4338 ms`, `p95=7288 ms`).
 - **300 orders / 100 riders (2 min):** passed in `123.25 s` — `0` double assignments, `0` capacity violations, `2500/0` pings (`p50=603 ms`, `p95=950 ms`).
+
+Recorded live AWS EC2 HTTPS results (`https://13.205.87.56.sslip.io`, `t3.small`, full stack with rate limiting, batching, surge):
+- **200 orders / 100 riders (burst):** passed in `83.49 s` — `200/200` delivered, `0` double assignments, `0` capacity violations, `0` errors, `1500/0` pings (`p50=50496 ms`, `p95=65973 ms`, `max=77199 ms`).
+- **300 orders / 100 riders (2 min):** passed in `125.35 s` — `300/300` delivered, `0` double assignments, `0` capacity violations, `0` errors, `2200/0` pings (`p50=1240 ms`, `p95=32622 ms`, `max=64146 ms`).
 
 ---
 
