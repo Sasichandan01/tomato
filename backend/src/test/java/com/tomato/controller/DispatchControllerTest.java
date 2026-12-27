@@ -65,6 +65,28 @@ class DispatchControllerTest {
     }
 
     @Test
+    void getSurgeRejectsNonAdminWith403EvenWhenParamsMissing() throws Exception {
+        String customerToken = jwtService.generateToken(UUID.randomUUID(), Role.CUSTOMER);
+
+        mockMvc.perform(get("/api/dispatch/surge")
+                        .header("Authorization", "Bearer " + customerToken)
+                        .param("lat", "12.9716"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.status").value(403));
+    }
+
+    @Test
+    void getSurgeRejectsMissingLngForAdminWith400() throws Exception {
+        String adminToken = jwtService.generateToken(UUID.randomUUID(), Role.ADMIN);
+
+        mockMvc.perform(get("/api/dispatch/surge")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .param("lat", "12.9716"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+    }
+
+    @Test
     void getSurgeRejectsOutOfRangeCoordinates() throws Exception {
         String adminToken = jwtService.generateToken(UUID.randomUUID(), Role.ADMIN);
 

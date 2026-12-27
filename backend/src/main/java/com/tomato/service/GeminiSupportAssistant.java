@@ -56,7 +56,7 @@ public class GeminiSupportAssistant implements SupportAssistant {
             @Value("${app.support.gemini-api-key:}") String apiKey,
             @Value("${app.support.gemini-model:gemini-3.1-flash-lite}") String model,
             @Value("${app.support.gemini-base-url:https://generativelanguage.googleapis.com}") String baseUrl,
-            @Value("${app.support.gemini-timeout-ms:8000}") int timeoutMs) {
+            @Value("${app.support.gemini-timeout-ms:15000}") int timeoutMs) {
         this(
                 orderFactsService,
                 fallbackAssistant,
