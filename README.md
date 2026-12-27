@@ -2,8 +2,9 @@
 
 Backend service for real-time food delivery order lifecycle, signed payment webhooks, Redis GEO rider tracking, race-safe asynchronous dispatch, SSE live tracking with updating ETA, grounded AI support, rate limiting, same-route batching, and surge-aware assignment.
 
-> **Live URL:** _TBD (to be added after EC2 + Caddy HTTPS deployment)_  
-> **API Docs (Swagger UI):** `/docs` (OpenAPI YAML spec at `/openapi.yaml`)
+> **Live URL:** _Pending final EC2 startup (`https://13.205.87.56.sslip.io`)_  
+> **API Docs (Swagger UI):** `/docs` (OpenAPI YAML spec at `/openapi.yaml`)  
+> **Architecture & Data Model:** [ARCHITECTURE.md](ARCHITECTURE.md)
 
 ---
 
@@ -229,9 +230,66 @@ Verify:
 
 ---
 
+## Feature Status
+
+| Tag | Requirement | Status | Key Implementation |
+|---|---|---|---|
+| **M1** | Auth, roles (`CUSTOMER`, `RESTAURANT`, `RIDER`, `ADMIN`), validation, uniform errors | Done | `JwtAuthenticationFilter`, `SecurityConfig`, `GlobalExceptionHandler` |
+| **M2** | Order state machine, cancellation rules, idempotent creation | Done | `OrderStateMachine`, `OrderService`, `V3__orders.sql` |
+| **M3** | Rider locations in Redis GEO + 60 s offline cutoff | Done | `RiderLocationService` (`riders:geo`, `riders:last_seen`) |
+| **M4** | Async dispatch, 30 s offers, race-safe accept, expiry & safety-net scheduler | Done | `DispatchWorker`, `OfferService`, `OfferExpiryScheduler`, `V5__dispatch_offers.sql` |
+| **M5** | Realtime SSE live tracking & updating ETA | Done | `OrderTrackingService`, `EtaCalculator`, Redis Pub/Sub |
+| **M6** | Signed HMAC payment webhook, idempotent replay protection, accept-after-payment | Done | `WebhookSignatureVerifier`, `PaymentWebhookService`, `V4__payment_events.sql` |
+| **M7** | Grounded AI support (`POST /api/support/ask`) with tool calls, delay rules & fallback | Done | `OrderFactsService`, `GeminiSupportAssistant`, `TemplateSupportAssistant` |
+| **G1** | Concurrency & race-condition integration tests | Done | `DispatchRaceIntegrationTest`, `OrderTrackingIntegrationTest`, `RateLimitRedisIntegrationTest` |
+| **G2** | Load simulator (200 orders / 100 riders & 300 orders / 2 min) | Done | `simulator/simulate.py` |
+| **Bonus** | Token-bucket rate limiting (Redis Lua) | Done | `RateLimitService`, `RateLimitFilter` |
+| **Bonus** | Same-route order batching (up to 2 orders) | Done | `RouteBatchingService`, `V6__order_batching.sql` |
+| **Bonus** | Surge-aware dispatch & admin observability | Done | `SurgeEvaluator`, `GET /api/dispatch/surge` |
+| **Docs** | OpenAPI 3.0.3 YAML spec + Swagger UI at `/docs` | Done | `static/openapi.yaml`, `OpenApiDocsIntegrationTest` |
+| **Deploy** | Docker + Compose + Caddy HTTPS (AWS EC2 Mumbai) | Ready | `backend/Dockerfile`, `docker-compose.prod.yml`, `Caddyfile` |
+
+---
+
+## Test Logins & Auth Tokens
+
+No hardcoded credentials or real passwords are committed to the repo. Evaluators and tests obtain freshly signed JWTs in three ways:
+
+1. **Seeded test actors (fastest for evaluation / simulator):** when `EVAL_ACTORS_ENABLED=true`, call `POST /api/eval/actors` (no auth required):
+   ```bash
+   curl -s -X POST "$BASE_URL/api/eval/actors" \
+     -H "Content-Type: application/json" \
+     -d '{"riders":2,"restaurants":1,"customers":1,"near":{"lat":12.97,"lng":77.59},"rider_capacity":2}'
+   ```
+   Returns `riders`, `restaurants`, and `customers`, each with its `id` and ready-to-use Bearer `token`.
+2. **Self-registration:** call `POST /auth/register` with `role` (`CUSTOMER`, `RESTAURANT`, or `RIDER`), `email`, `name`, and `password`, or `POST /auth/login` for an existing account.
+3. **Admin account (optional):** set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in the server `.env`; `AdminAccountInitializer` seeds a single `ADMIN` user at startup (used for `GET /api/dispatch/surge` and admin overrides).
+
+---
+
+## Production Deployment (AWS EC2 + Docker Compose + Caddy)
+
+Production files are included at the repo root:
+- `backend/Dockerfile` — multi-stage build (`maven:3.9-eclipse-temurin-21` → `eclipse-temurin:21-jre-alpine`, non-root user, `-XX:MaxRAMPercentage=75.0`).
+- `docker-compose.prod.yml` — runs `postgres`, `redis`, `app`, and `caddy`. Only ports `80` and `443` are published externally; database/Redis/app stay on the internal Docker network.
+- `Caddyfile` — automatic Let's Encrypt HTTPS for `{$DOMAIN}` with `flush_interval -1` so SSE tracking streams are never buffered.
+
+```bash
+# On EC2 with .env configured (DOMAIN, POSTGRES_PASSWORD, JWT_SECRET,
+# JWT_COOKIE_SECURE=true, PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test, EVAL_ACTORS_ENABLED=true)
+docker compose -f docker-compose.prod.yml --env-file .env up -d --build
+docker compose -f docker-compose.prod.yml ps
+```
+
+Verify live in a browser or incognito window:
+- `GET https://<DOMAIN>/health` → `200`
+- `GET https://<DOMAIN>/docs` → Swagger UI backed by `/openapi.yaml`
+
+---
+
 ## Testing
 
-Run the full unit, MockMvc, and Testcontainers integration test suite (**160 tests**, requires Docker running for Testcontainers):
+Run the full unit, MockMvc, and Testcontainers integration test suite (**177 tests**, requires Docker running for Testcontainers):
 ```bash
 mvn -f backend/pom.xml clean test
 ```
@@ -276,14 +334,25 @@ Recorded local baseline results (prior to adding rate limiting, batching, and su
 
 ---
 
+## AI Usage Log
+
+- **Runtime AI inside the product (`POST /api/support/ask`):** Uses the Gemini REST API (`GEMINI_MODEL`, default `gemini-3.1-flash-lite`) via Spring `RestClient` with read-only function calling restricted to three tools: `getOrderStatus`, `getDeliveryEtaAndLocation`, and `classifyDelayReason`. Delay reasons are computed deterministically in Java (`DelayReason`), never guessed by the LLM. If `GEMINI_API_KEY` is unset or Gemini fails/times out, `TemplateSupportAssistant` responds using the exact same tool facts.
+- **Development assistance:** Used AI coding assistance during phased development to scaffold boilerplate, draft DTOs/controllers/tests, review edge cases (concurrency lock order, raw-body HMAC verification, Redis GEO distance sorting, `DispatcherType.ASYNC` on SSE completion, OpenAPI YAML spec), and draft documentation. Every requirement, schema constraint, concurrency invariant, and test case was reviewed, run, and verified against live PostgreSQL, Redis, Gemini, and the load simulator before committing.
+
+---
+
 ## Project Layout
 ```text
 Tomato/
+├── ARCHITECTURE.md             # System diagram, ER schema, invariants & trade-offs
+├── Caddyfile                   # Reverse proxy, auto HTTPS & unbuffered SSE
 ├── docker-compose.yml          # Local PostgreSQL 16 + Redis 7
+├── docker-compose.prod.yml     # Production Caddy + app + Postgres + Redis
 ├── .env.example                # Environment variable template
 ├── simulator/
 │   └── simulate.py             # Stdlib-only simulator & load tester
 └── backend/
+    ├── Dockerfile              # Multi-stage Java 21 build/runtime image
     ├── pom.xml
     └── src/main/
         ├── java/com/tomato/
