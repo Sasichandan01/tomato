@@ -369,6 +369,157 @@
           ]
         },
         {
+          "name": "Register Restaurant (201)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/register",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "register"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{regRestaurantEmail}}\",\n  \"password\": \"strongpassword123\",\n  \"name\": \"Postman Kitchen\",\n  \"role\": \"RESTAURANT\",\n  \"lat\": 12.9716,\n  \"lng\": 77.5946\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const email = 'pm_rest_' + Date.now() + '@example.com';",
+                  "pm.environment.set('regRestaurantEmail', email);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "pm.test('Sets HttpOnly access_token cookie and returns RESTAURANT profile', () => {",
+                  "  const setCookie = pm.response.headers.get('Set-Cookie') || '';",
+                  "  pm.expect(setCookie).to.include('access_token=');",
+                  "  pm.expect(setCookie).to.include('HttpOnly');",
+                  "  pm.expect(body.token).to.be.undefined;",
+                  "  pm.expect(body.role).to.eql('RESTAURANT');",
+                  "  pm.expect(body.name).to.eql('Postman Kitchen');",
+                  "});",
+                  "pm.test('Includes rate limit headers', () => {",
+                  "  pm.expect(pm.response.headers.get('X-RateLimit-Bucket')).to.eql('auth');",
+                  "  pm.expect(pm.response.headers.get('X-RateLimit-Limit')).to.exist;",
+                  "});",
+                  "pm.environment.set('regRestaurantId', body.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login Registered Restaurant (200)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{regRestaurantEmail}}\",\n  \"password\": \"strongpassword123\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Sets HttpOnly access_token cookie for RESTAURANT', () => {",
+                  "  const setCookie = pm.response.headers.get('Set-Cookie') || '';",
+                  "  pm.expect(setCookie).to.include('access_token=');",
+                  "  pm.expect(setCookie).to.include('HttpOnly');",
+                  "  pm.expect(body.token).to.be.undefined;",
+                  "  pm.expect(body.role).to.eql('RESTAURANT');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Current Restaurant /auth/me (200)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/auth/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "me"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Matches registered restaurant id and role', () => {",
+                  "  pm.expect(body.id).to.eql(pm.environment.get('regRestaurantId'));",
+                  "  pm.expect(body.role).to.eql('RESTAURANT');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "Edge: Invalid Email & Short Password (400 fieldErrors)",
           "request": {
             "method": "POST",
@@ -3257,6 +3408,157 @@
                   "  pm.expect(body).to.include.all.keys('status', 'error', 'message');",
                   "  pm.expect(body.status).to.eql(409);",
                   "  pm.expect(body.message).to.be.a('string').and.not.empty;",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create Order for Registered Restaurant (201)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{customer1Token}}",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "pm-rest-order-{{$guid}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"restaurantId\": \"{{regRestaurantId}}\",\n  \"items\": [\n    {\n      \"name\": \"Paneer Tikka\",\n      \"quantity\": 1,\n      \"unitPrice\": 220.0\n    }\n  ],\n  \"deliveryLocation\": {\n    \"lat\": 12.976,\n    \"lng\": 77.599\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "pm.test('Order references registered restaurant', () => {",
+                  "  pm.expect(body.restaurantId).to.eql(pm.environment.get('regRestaurantId'));",
+                  "  pm.expect(body.status).to.eql('PLACED');",
+                  "});",
+                  "pm.environment.set('regRestaurantOrderId', body.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login Registered Restaurant (Cookie for Cancel) (200)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{regRestaurantEmail}}\",\n  \"password\": \"strongpassword123\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Role is RESTAURANT', () => pm.expect(pm.response.json().role).to.eql('RESTAURANT'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Registered Restaurant Cancels Its Order (200)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/orders/{{regRestaurantOrderId}}/status",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "{{regRestaurantOrderId}}",
+                "status"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"CANCELLED\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Order is CANCELLED by owning restaurant', () => {",
+                  "  pm.expect(pm.response.json().status).to.eql('CANCELLED');",
                   "});"
                 ]
               }
