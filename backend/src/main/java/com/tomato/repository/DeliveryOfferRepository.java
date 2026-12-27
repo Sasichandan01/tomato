@@ -3,6 +3,7 @@ package com.tomato.repository;
 import com.tomato.entity.DeliveryOffer;
 import com.tomato.entity.DeliveryOfferStatus;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -44,6 +45,17 @@ public interface DeliveryOfferRepository extends JpaRepository<DeliveryOffer, UU
             """)
     long countActivePendingOffersByRider(
             @Param("riderId") UUID riderId,
+            @Param("now") Instant now);
+
+    @Query("""
+            SELECT o.riderId AS riderId, COUNT(o) AS count FROM DeliveryOffer o
+            WHERE o.riderId IN :riderIds
+              AND o.status = com.tomato.entity.DeliveryOfferStatus.PENDING
+              AND o.expiresAt > :now
+            GROUP BY o.riderId
+            """)
+    List<RiderCountProjection> countActivePendingOffersByRiderIds(
+            @Param("riderIds") Collection<UUID> riderIds,
             @Param("now") Instant now);
 
     @Modifying(flushAutomatically = true, clearAutomatically = true)

@@ -4,10 +4,14 @@ import com.tomato.dto.NearbyRider;
 import com.tomato.dto.SurgeStatusResponse;
 import com.tomato.repository.DeliveryOfferRepository;
 import com.tomato.repository.OrderRepository;
+import com.tomato.repository.RiderCountProjection;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -18,6 +22,13 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class SurgeEvaluator {
+
+    public record SurgeEvaluation(
+            SurgeStatusResponse status,
+            List<NearbyRider> nearbyRiders,
+            double evaluatedRadiusKm
+    ) {
+    }
 
     private final OrderRepository orderRepository;
     private final DeliveryOfferRepository deliveryOfferRepository;
@@ -81,10 +92,15 @@ public class SurgeEvaluator {
     }
 
     public SurgeStatusResponse evaluate(double lat, double lng) {
-        long unassignedReadyOrders = orderRepository.countUnassignedReadyOrders();
-        int onlineNearbyRiders = riderLocationService
-                .findNearbyOnlineRiders(lat, lng, defaultSearchRadiusKm, Integer.MAX_VALUE)
-                .size();
+        return evaluateWithCandidates(lat, lng).status();
+    }
+
+    public SurgeEvaluation evaluateWithCandidates(double lat, double lng) {
+        long unassignedReadyOrders = orderRepository.countUnassignedReadyOrdersNear(
+                lat, lng, defaultSearchRadiusKm);
+        List<NearbyRider> nearbyRiders = riderLocationService
+                .findNearbyOnlineRiders(lat, lng, defaultSearchRadiusKm, Integer.MAX_VALUE);
+        int onlineNearbyRiders = nearbyRiders.size();
 
         double ratio;
         boolean surging;
@@ -97,7 +113,7 @@ public class SurgeEvaluator {
         }
 
         double activeSearchRadiusKm = surging ? surgeSearchRadiusKm : defaultSearchRadiusKm;
-        return new SurgeStatusResponse(
+        SurgeStatusResponse status = new SurgeStatusResponse(
                 lat,
                 lng,
                 unassignedReadyOrders,
@@ -107,6 +123,7 @@ public class SurgeEvaluator {
                 activeSearchRadiusKm,
                 surgeThreshold,
                 loadPenaltyKm);
+        return new SurgeEvaluation(status, nearbyRiders, defaultSearchRadiusKm);
     }
 
     public List<NearbyRider> rankCandidates(List<NearbyRider> candidates, boolean surging) {
@@ -114,9 +131,18 @@ public class SurgeEvaluator {
             return candidates;
         }
 
+        List<UUID> riderIds = candidates.stream().map(NearbyRider::riderId).toList();
         Instant now = clock.instant();
+        Map<UUID, Long> activeOrderCounts = toCountMap(orderRepository.countActiveOrdersByRiderIds(riderIds));
+        Map<UUID, Long> pendingOfferCounts = toCountMap(
+                deliveryOfferRepository.countActivePendingOffersByRiderIds(riderIds, now));
+
         return candidates.stream()
-                .map(candidate -> new ScoredCandidate(candidate, score(candidate, now)))
+                .map(candidate -> {
+                    long activeLoad = activeOrderCounts.getOrDefault(candidate.riderId(), 0L)
+                            + pendingOfferCounts.getOrDefault(candidate.riderId(), 0L);
+                    return new ScoredCandidate(candidate, candidate.distanceKm() + activeLoad * loadPenaltyKm);
+                })
                 .sorted(Comparator
                         .comparingDouble(ScoredCandidate::score)
                         .thenComparingDouble(sc -> sc.rider().distanceKm()))
@@ -124,11 +150,14 @@ public class SurgeEvaluator {
                 .toList();
     }
 
-    private double score(NearbyRider candidate, Instant now) {
-        long activeOrders = orderRepository.countActiveOrdersByRiderId(candidate.riderId());
-        long pendingOffers = deliveryOfferRepository.countActivePendingOffersByRider(candidate.riderId(), now);
-        long activeLoad = activeOrders + pendingOffers;
-        return candidate.distanceKm() + activeLoad * loadPenaltyKm;
+    private static Map<UUID, Long> toCountMap(List<RiderCountProjection> projections) {
+        Map<UUID, Long> counts = new HashMap<>();
+        if (projections != null) {
+            for (RiderCountProjection projection : projections) {
+                counts.put(projection.getRiderId(), projection.getCount());
+            }
+        }
+        return counts;
     }
 
     private record ScoredCandidate(NearbyRider rider, double score) {

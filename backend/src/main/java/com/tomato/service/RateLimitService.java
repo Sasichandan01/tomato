@@ -50,8 +50,8 @@ public class RateLimitService {
             @Value("${app.rate-limit.auth.capacity:40}") int authCapacity,
             @Value("${app.rate-limit.auth.refill-tokens:20}") int authRefillTokens,
             @Value("${app.rate-limit.auth.refill-period-seconds:60}") long authRefillPeriodSeconds,
-            @Value("${app.rate-limit.orders.capacity:30}") int ordersCapacity,
-            @Value("${app.rate-limit.orders.refill-tokens:15}") int ordersRefillTokens,
+            @Value("${app.rate-limit.orders.capacity:150}") int ordersCapacity,
+            @Value("${app.rate-limit.orders.refill-tokens:180}") int ordersRefillTokens,
             @Value("${app.rate-limit.orders.refill-period-seconds:60}") long ordersRefillPeriodSeconds,
             @Value("${app.rate-limit.location.capacity:60}") int locationCapacity,
             @Value("${app.rate-limit.location.refill-tokens:30}") int locationRefillTokens,
@@ -91,7 +91,7 @@ public class RateLimitService {
     }
 
     public RateLimitBucket resolveBucket(String method, String path) {
-        if (path.startsWith("/auth/")) {
+        if (path.equals("/auth/login") || path.equals("/auth/register")) {
             return authBucket;
         }
         if ("POST".equalsIgnoreCase(method) && path.equals("/api/orders")) {

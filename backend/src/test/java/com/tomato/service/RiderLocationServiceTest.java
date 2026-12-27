@@ -3,6 +3,7 @@ package com.tomato.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -39,6 +40,7 @@ import org.springframework.data.redis.connection.RedisGeoCommands;
 import org.springframework.data.redis.core.GeoOperations;
 import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.http.HttpStatus;
 
 @ExtendWith(MockitoExtension.class)
@@ -72,7 +74,8 @@ class RiderLocationServiceTest {
     }
 
     @Test
-    void riderUpdatesOwnLocationWritesLngLatOrderAndSkipsDbCheck() {
+    @SuppressWarnings("unchecked")
+    void riderUpdatesOwnLocationWritesLngLatOrderAtomicallyAndSkipsDbCheck() {
         UUID riderId = UUID.randomUUID();
         AuthenticatedUser actor = new AuthenticatedUser(riderId, Role.RIDER);
 
@@ -83,20 +86,19 @@ class RiderLocationServiceTest {
         assertThat(response.lng()).isEqualTo(77.5946);
         assertThat(response.updatedAt()).isEqualTo(FIXED_NOW);
 
-        ArgumentCaptor<Point> pointCaptor = ArgumentCaptor.forClass(Point.class);
-        verify(geoOperations).add(eq(RiderLocationService.GEO_KEY), pointCaptor.capture(), eq(riderId.toString()));
-        // Redis GEO stores longitude in X and latitude in Y.
-        assertThat(pointCaptor.getValue().getX()).isEqualTo(77.5946);
-        assertThat(pointCaptor.getValue().getY()).isEqualTo(12.9716);
-
-        verify(hashOperations).put(
-                RiderLocationService.LAST_SEEN_KEY,
-                riderId.toString(),
-                Long.toString(FIXED_NOW.toEpochMilli()));
+        // Redis GEO stores longitude first, latitude second, in one atomic Lua script call.
+        verify(redisTemplate).execute(
+                any(RedisScript.class),
+                eq(List.of(RiderLocationService.GEO_KEY, RiderLocationService.LAST_SEEN_KEY)),
+                eq("77.5946"),
+                eq("12.9716"),
+                eq(riderId.toString()),
+                eq(Long.toString(FIXED_NOW.toEpochMilli())));
         verifyNoInteractions(riderRepository);
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     void adminUpdatesExistingRiderChecksDbAndWritesToRedis() {
         UUID riderId = UUID.randomUUID();
         AuthenticatedUser admin = new AuthenticatedUser(UUID.randomUUID(), Role.ADMIN);
@@ -106,14 +108,17 @@ class RiderLocationServiceTest {
 
         assertThat(response.riderId()).isEqualTo(riderId);
         verify(riderRepository).existsById(riderId);
-        verify(geoOperations).add(eq(RiderLocationService.GEO_KEY), any(Point.class), eq(riderId.toString()));
-        verify(hashOperations).put(
-                RiderLocationService.LAST_SEEN_KEY,
-                riderId.toString(),
-                Long.toString(FIXED_NOW.toEpochMilli()));
+        verify(redisTemplate).execute(
+                any(RedisScript.class),
+                eq(List.of(RiderLocationService.GEO_KEY, RiderLocationService.LAST_SEEN_KEY)),
+                eq("77.6245"),
+                eq("12.9352"),
+                eq(riderId.toString()),
+                eq(Long.toString(FIXED_NOW.toEpochMilli())));
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     void adminUpdatingMissingRiderThrows404AndSkipsRedis() {
         UUID riderId = UUID.randomUUID();
         AuthenticatedUser admin = new AuthenticatedUser(UUID.randomUUID(), Role.ADMIN);
@@ -124,8 +129,7 @@ class RiderLocationServiceTest {
                 .extracting(ex -> ((ApiException) ex).getStatus())
                 .isEqualTo(HttpStatus.NOT_FOUND);
 
-        verify(geoOperations, never()).add(any(), any(Point.class), any());
-        verify(hashOperations, never()).put(any(), any(), any());
+        verify(redisTemplate, never()).execute(any(RedisScript.class), anyList(), any(), any(), any(), any());
     }
 
     @Test

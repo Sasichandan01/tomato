@@ -49,7 +49,9 @@ class RateLimitFilterTest {
                 .thenReturn(new RateLimitResult("auth", false, 20, 0, 6));
 
         MockHttpServletRequest request = new MockHttpServletRequest("POST", "/auth/login");
-        request.addHeader("X-Forwarded-For", "203.0.113.5, 10.0.0.1");
+        request.setRemoteAddr("203.0.113.5");
+        // Spoofed X-Forwarded-For must be ignored by the filter itself.
+        request.addHeader("X-Forwarded-For", "198.51.100.99");
         MockHttpServletResponse response = new MockHttpServletResponse();
         MockFilterChain chain = new MockFilterChain();
 
@@ -68,6 +70,7 @@ class RateLimitFilterTest {
         assertThat(body.path("message").asText()).contains("auth");
         assertThat(body.has("timestamp")).isFalse();
         assertThat(body.has("path")).isFalse();
+        verify(rateLimitService).check("POST", "/auth/login", "ip:203.0.113.5");
     }
 
     @Test
@@ -97,6 +100,7 @@ class RateLimitFilterTest {
     @Test
     void exemptPathsBypassRateLimiter() throws Exception {
         for (String path : List.of(
+                "/",
                 "/health",
                 "/docs",
                 "/swagger-ui/index.html",

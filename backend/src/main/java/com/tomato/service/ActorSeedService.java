@@ -61,44 +61,51 @@ public class ActorSeedService {
     }
 
     private List<SeededRider> createRiders(int count, int capacity, String passwordHash, Instant createdAt) {
+        List<User> users = new ArrayList<>(count);
+        List<Rider> riderEntities = new ArrayList<>(count);
         List<SeededRider> riders = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
             UUID id = UUID.randomUUID();
-            User user = new User(
-                    id, Role.RIDER, generateSeedEmail("rider", id), "Seed Rider " + (i + 1), passwordHash, createdAt);
-            userRepository.save(user);
-            riderRepository.save(new Rider(id, capacity, createdAt));
+            users.add(new User(
+                    id, Role.RIDER, generateSeedEmail("rider", id), "Seed Rider " + (i + 1), passwordHash, createdAt));
+            riderEntities.add(new Rider(id, capacity, createdAt));
             riders.add(new SeededRider(id, jwtService.generateToken(id, Role.RIDER), capacity));
         }
+        userRepository.saveAll(users);
+        riderRepository.saveAll(riderEntities);
         return riders;
     }
 
     private List<SeededActor> createRestaurants(
             int count, double baseLat, double baseLng, String passwordHash, Instant createdAt) {
+        List<User> users = new ArrayList<>(count);
+        List<Restaurant> restaurantEntities = new ArrayList<>(count);
         List<SeededActor> restaurants = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
             UUID id = UUID.randomUUID();
             String name = "Seed Restaurant " + (i + 1);
-            User user = new User(id, Role.RESTAURANT, generateSeedEmail("restaurant", id), name, passwordHash, createdAt);
-            userRepository.save(user);
+            users.add(new User(id, Role.RESTAURANT, generateSeedEmail("restaurant", id), name, passwordHash, createdAt));
 
             double lat = clamp(baseLat + randomCoordinateOffset(), -90.0, 90.0);
             double lng = clamp(baseLng + randomCoordinateOffset(), -180.0, 180.0);
-            restaurantRepository.save(new Restaurant(id, name, lat, lng));
+            restaurantEntities.add(new Restaurant(id, name, lat, lng));
             restaurants.add(new SeededActor(id, jwtService.generateToken(id, Role.RESTAURANT)));
         }
+        userRepository.saveAll(users);
+        restaurantRepository.saveAll(restaurantEntities);
         return restaurants;
     }
 
     private List<SeededActor> createCustomers(int count, String passwordHash, Instant createdAt) {
+        List<User> users = new ArrayList<>(count);
         List<SeededActor> customers = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
             UUID id = UUID.randomUUID();
-            User user = new User(
-                    id, Role.CUSTOMER, generateSeedEmail("customer", id), "Seed Customer " + (i + 1), passwordHash, createdAt);
-            userRepository.save(user);
+            users.add(new User(
+                    id, Role.CUSTOMER, generateSeedEmail("customer", id), "Seed Customer " + (i + 1), passwordHash, createdAt));
             customers.add(new SeededActor(id, jwtService.generateToken(id, Role.CUSTOMER)));
         }
+        userRepository.saveAll(users);
         return customers;
     }
 

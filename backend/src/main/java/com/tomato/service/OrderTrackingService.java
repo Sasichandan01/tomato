@@ -42,14 +42,13 @@ import org.springframework.data.redis.listener.RedisMessageListenerContainer;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 /**
  * Streams live order status, rider location, and ETA updates over SSE using Redis Pub/Sub.
- * Ref-counts order and rider topic subscriptions so idle topics are detached immediately,
- * sends periodic comment heartbeats to keep proxies (e.g. Caddy) from closing connections,
- * and completes emitters automatically on terminal statuses ({@code DELIVERED}/{@code CANCELLED}).
+ * Subscribes to Redis topics before reading the authoritative snapshot so no update is missed,
+ * performs Redis listener add/remove outside {@code subscriptionLock}, keeps DB reads outside
+ * Redis I/O, sends periodic comment heartbeats, and completes emitters on terminal statuses.
  */
 @Service
 public class OrderTrackingService implements MessageListener {
@@ -67,7 +66,10 @@ public class OrderTrackingService implements MessageListener {
     private final long sseTimeoutMillis;
     private final ScheduledExecutorService heartbeatExecutor;
 
-    // Guards active order/rider subscriptions and topic ref-counts. Never held during emitter I/O.
+    // Lock order: topicLock -> subscriptionLock. Never hold subscriptionLock during Redis or emitter I/O.
+    private final Object topicLock = new Object();
+    private final Set<String> subscribedTopics = new HashSet<>();
+
     private final Object subscriptionLock = new Object();
     private final Map<UUID, OrderChannel> orderChannels = new HashMap<>();
     private final Map<UUID, Set<UUID>> riderToOrders = new HashMap<>();
@@ -103,58 +105,97 @@ public class OrderTrackingService implements MessageListener {
                 TimeUnit.MILLISECONDS);
     }
 
-    @Transactional(readOnly = true)
     public SseEmitter subscribe(UUID orderId, AuthenticatedUser actor) {
-        Order order = orderRepository.findById(orderId)
+        // Short independent repository reads (no DB connection held during Redis calls).
+        Order initialOrder = orderRepository.findById(orderId)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Order not found"));
-        ensureCanTrack(order, actor);
+        ensureCanTrack(initialOrder, actor);
 
-        Restaurant restaurant = restaurantRepository.findById(order.getRestaurantId())
+        Restaurant restaurant = restaurantRepository.findById(initialOrder.getRestaurantId())
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Restaurant not found"));
 
         Coordinates restaurantLocation = new Coordinates(restaurant.getLat(), restaurant.getLng());
-        Coordinates deliveryLocation = new Coordinates(order.getDeliveryLat(), order.getDeliveryLng());
-        Optional<RiderLocationSnapshot> riderSnapshot = order.getRiderId() != null
-                ? riderLocationService.getRiderLocation(order.getRiderId())
-                : Optional.empty();
-
-        OrderTrackingEvent snapshot = buildEvent(
-                "snapshot",
-                order.getId(),
-                order.getStatus(),
-                order.getPaymentStatus(),
-                order.getRiderId(),
-                restaurantLocation,
-                deliveryLocation,
-                riderSnapshot.orElse(null),
-                resolveOrderTimestamp(order));
+        Coordinates deliveryLocation = new Coordinates(initialOrder.getDeliveryLat(), initialOrder.getDeliveryLng());
 
         SseEmitter emitter = new SseEmitter(sseTimeoutMillis);
-        if (isTerminal(order.getStatus())) {
+        if (isTerminal(initialOrder.getStatus())) {
+            OrderTrackingEvent snapshot = buildEvent(
+                    "snapshot",
+                    initialOrder.getId(),
+                    initialOrder.getStatus(),
+                    initialOrder.getPaymentStatus(),
+                    initialOrder.getRiderId(),
+                    restaurantLocation,
+                    deliveryLocation,
+                    null,
+                    resolveOrderTimestamp(initialOrder));
             sendEvent(emitter, snapshot);
             emitter.complete();
             return emitter;
         }
 
+        // Subscribe to Pub/Sub BEFORE reading the authoritative snapshot so concurrent updates are never missed.
+        EmitterSession session = new EmitterSession(emitter);
         registerEmitter(
-                order.getId(),
-                order.getStatus(),
-                order.getPaymentStatus(),
-                order.getRiderId(),
+                initialOrder.getId(),
+                initialOrder.getStatus(),
+                initialOrder.getPaymentStatus(),
+                initialOrder.getRiderId(),
                 restaurantLocation,
                 deliveryLocation,
-                emitter);
+                session);
 
-        emitter.onCompletion(() -> unregisterEmitter(order.getId(), emitter));
+        emitter.onCompletion(() -> unregisterEmitter(orderId, session));
         emitter.onTimeout(() -> {
-            unregisterEmitter(order.getId(), emitter);
+            unregisterEmitter(orderId, session);
             emitter.complete();
         });
-        emitter.onError(ex -> unregisterEmitter(order.getId(), emitter));
+        emitter.onError(ex -> unregisterEmitter(orderId, session));
+
+        syncOrderTopic(orderId);
+        if (initialOrder.getRiderId() != null) {
+            syncRiderTopic(initialOrder.getRiderId());
+        }
+
+        // Re-read fresh DB + Redis snapshot now that the Pub/Sub listener is active.
+        Order freshOrder = orderRepository.findById(orderId).orElse(initialOrder);
+        UUID previousRiderId = syncSnapshotState(orderId, freshOrder);
+        if (!Objects.equals(previousRiderId, freshOrder.getRiderId())) {
+            if (previousRiderId != null) {
+                syncRiderTopic(previousRiderId);
+            }
+            if (freshOrder.getRiderId() != null) {
+                syncRiderTopic(freshOrder.getRiderId());
+            }
+        }
+
+        boolean terminal = isTerminal(freshOrder.getStatus());
+        Optional<RiderLocationSnapshot> riderSnapshot = (!terminal && freshOrder.getRiderId() != null)
+                ? riderLocationService.getRiderLocation(freshOrder.getRiderId())
+                : Optional.empty();
+
+        OrderTrackingEvent snapshot = buildEvent(
+                "snapshot",
+                freshOrder.getId(),
+                freshOrder.getStatus(),
+                freshOrder.getPaymentStatus(),
+                freshOrder.getRiderId(),
+                restaurantLocation,
+                deliveryLocation,
+                riderSnapshot.orElse(null),
+                resolveOrderTimestamp(freshOrder));
 
         if (!sendEvent(emitter, snapshot)) {
-            unregisterEmitter(order.getId(), emitter);
+            unregisterEmitter(orderId, session);
+            return emitter;
         }
+        if (terminal) {
+            unregisterEmitter(orderId, session);
+            emitter.complete();
+            return emitter;
+        }
+
+        flushBufferedEvents(orderId, session);
         return emitter;
     }
 
@@ -178,22 +219,22 @@ public class OrderTrackingService implements MessageListener {
     @PreDestroy
     public void shutdown() {
         heartbeatExecutor.shutdownNow();
-        List<SseEmitter> remaining = new ArrayList<>();
-        synchronized (subscriptionLock) {
-            for (OrderChannel channel : orderChannels.values()) {
-                remaining.addAll(channel.emitters);
-                listenerContainer.removeMessageListener(
-                        this, ChannelTopic.of(TrackingEventPublisher.orderChannel(channel.orderId)));
+        List<EmitterSession> remaining = new ArrayList<>();
+        synchronized (topicLock) {
+            synchronized (subscriptionLock) {
+                for (OrderChannel channel : orderChannels.values()) {
+                    remaining.addAll(channel.sessions);
+                }
+                orderChannels.clear();
+                riderToOrders.clear();
             }
-            for (UUID riderId : riderToOrders.keySet()) {
-                listenerContainer.removeMessageListener(
-                        this, ChannelTopic.of(TrackingEventPublisher.riderChannel(riderId)));
+            for (String topic : subscribedTopics) {
+                listenerContainer.removeMessageListener(this, ChannelTopic.of(topic));
             }
-            orderChannels.clear();
-            riderToOrders.clear();
+            subscribedTopics.clear();
         }
-        for (SseEmitter emitter : remaining) {
-            emitter.complete();
+        for (EmitterSession session : remaining) {
+            session.emitter.complete();
         }
     }
 
@@ -206,20 +247,22 @@ public class OrderTrackingService implements MessageListener {
         String eventType;
         Coordinates restaurantLocation;
         Coordinates deliveryLocation;
-        List<SseEmitter> targets;
+        List<EmitterSession> targets;
+        UUID previousRiderId;
         boolean terminal = isTerminal(message.status());
 
         synchronized (subscriptionLock) {
             OrderChannel channel = orderChannels.get(orderId);
-            if (channel == null || channel.emitters.isEmpty()) {
+            if (channel == null || channel.sessions.isEmpty()) {
                 return;
             }
 
-            UUID previousRiderId = channel.riderId;
+            previousRiderId = channel.riderId;
             OrderStatus previousStatus = channel.status;
             channel.status = message.status();
             channel.paymentStatus = message.paymentStatus();
             channel.riderId = message.riderId();
+            channel.updatedFromPubSub = true;
             restaurantLocation = channel.restaurantLocation;
             deliveryLocation = channel.deliveryLocation;
 
@@ -228,12 +271,25 @@ public class OrderTrackingService implements MessageListener {
                     ? "rider_assigned"
                     : "status";
 
+            targets = new ArrayList<>(channel.sessions);
             if (terminal) {
-                targets = new ArrayList<>(channel.emitters);
                 detachOrderLocked(orderId, channel);
             } else {
-                syncRiderSubscriptionLocked(orderId, previousRiderId, message.riderId());
-                targets = new ArrayList<>(channel.emitters);
+                updateRiderMappingLocked(orderId, previousRiderId, message.riderId());
+            }
+        }
+
+        if (terminal) {
+            syncOrderTopic(orderId);
+            if (previousRiderId != null) {
+                syncRiderTopic(previousRiderId);
+            }
+        } else if (!Objects.equals(previousRiderId, message.riderId())) {
+            if (previousRiderId != null) {
+                syncRiderTopic(previousRiderId);
+            }
+            if (message.riderId() != null) {
+                syncRiderTopic(message.riderId());
             }
         }
 
@@ -269,7 +325,7 @@ public class OrderTrackingService implements MessageListener {
             }
             for (UUID orderId : orderIds) {
                 OrderChannel channel = orderChannels.get(orderId);
-                if (channel == null || channel.emitters.isEmpty() || isTerminal(channel.status)) {
+                if (channel == null || channel.sessions.isEmpty() || isTerminal(channel.status)) {
                     continue;
                 }
                 dispatches.add(new OrderDispatch(
@@ -278,7 +334,7 @@ public class OrderTrackingService implements MessageListener {
                         channel.paymentStatus,
                         channel.restaurantLocation,
                         channel.deliveryLocation,
-                        new ArrayList<>(channel.emitters)));
+                        new ArrayList<>(channel.sessions)));
             }
         }
 
@@ -296,7 +352,7 @@ public class OrderTrackingService implements MessageListener {
                     dispatch.deliveryLocation,
                     riderSnapshot,
                     message.updatedAt() != null ? message.updatedAt() : Instant.now());
-            broadcast(dispatch.orderId, dispatch.emitters, event, false);
+            broadcast(dispatch.orderId, dispatch.sessions, event, false);
         }
     }
 
@@ -307,66 +363,81 @@ public class OrderTrackingService implements MessageListener {
             UUID riderId,
             Coordinates restaurantLocation,
             Coordinates deliveryLocation,
-            SseEmitter emitter) {
+            EmitterSession session) {
         synchronized (subscriptionLock) {
             OrderChannel channel = orderChannels.get(orderId);
             if (channel == null) {
                 channel = new OrderChannel(orderId, status, paymentStatus, riderId, restaurantLocation, deliveryLocation);
                 orderChannels.put(orderId, channel);
-                listenerContainer.addMessageListener(
-                        this, ChannelTopic.of(TrackingEventPublisher.orderChannel(orderId)));
                 if (riderId != null) {
-                    subscribeRiderLocked(orderId, riderId);
+                    riderToOrders.computeIfAbsent(riderId, ignored -> new HashSet<>()).add(orderId);
                 }
             }
-            channel.emitters.add(emitter);
+            channel.sessions.add(session);
         }
     }
 
-    private void unregisterEmitter(UUID orderId, SseEmitter emitter) {
+    private UUID syncSnapshotState(UUID orderId, Order freshOrder) {
+        synchronized (subscriptionLock) {
+            OrderChannel channel = orderChannels.get(orderId);
+            if (channel == null) {
+                return freshOrder.getRiderId();
+            }
+            UUID previousRiderId = channel.riderId;
+            // Never let a potentially stale DB snapshot clobber a newer state received via Pub/Sub.
+            if (!isTerminal(channel.status) && !channel.updatedFromPubSub) {
+                channel.status = freshOrder.getStatus();
+                channel.paymentStatus = freshOrder.getPaymentStatus();
+                channel.riderId = freshOrder.getRiderId();
+                updateRiderMappingLocked(orderId, previousRiderId, freshOrder.getRiderId());
+            }
+            return previousRiderId;
+        }
+    }
+
+    private void unregisterEmitter(UUID orderId, EmitterSession session) {
+        UUID riderIdToSync = null;
+        boolean orderDetached = false;
         synchronized (subscriptionLock) {
             OrderChannel channel = orderChannels.get(orderId);
             if (channel == null) {
                 return;
             }
-            channel.emitters.remove(emitter);
-            if (channel.emitters.isEmpty()) {
+            channel.sessions.remove(session);
+            if (channel.sessions.isEmpty()) {
+                riderIdToSync = channel.riderId;
                 detachOrderLocked(orderId, channel);
+                orderDetached = true;
+            }
+        }
+        if (orderDetached) {
+            syncOrderTopic(orderId);
+            if (riderIdToSync != null) {
+                syncRiderTopic(riderIdToSync);
             }
         }
     }
 
     private void detachOrderLocked(UUID orderId, OrderChannel channel) {
         orderChannels.remove(orderId);
-        listenerContainer.removeMessageListener(
-                this, ChannelTopic.of(TrackingEventPublisher.orderChannel(orderId)));
         if (channel.riderId != null) {
-            unsubscribeRiderLocked(orderId, channel.riderId);
+            removeRiderMappingLocked(orderId, channel.riderId);
         }
     }
 
-    private void syncRiderSubscriptionLocked(UUID orderId, UUID previousRiderId, UUID nextRiderId) {
+    private void updateRiderMappingLocked(UUID orderId, UUID previousRiderId, UUID nextRiderId) {
         if (Objects.equals(previousRiderId, nextRiderId)) {
             return;
         }
         if (previousRiderId != null) {
-            unsubscribeRiderLocked(orderId, previousRiderId);
+            removeRiderMappingLocked(orderId, previousRiderId);
         }
         if (nextRiderId != null) {
-            subscribeRiderLocked(orderId, nextRiderId);
+            riderToOrders.computeIfAbsent(nextRiderId, ignored -> new HashSet<>()).add(orderId);
         }
     }
 
-    private void subscribeRiderLocked(UUID orderId, UUID riderId) {
-        Set<UUID> orders = riderToOrders.computeIfAbsent(riderId, id -> {
-            listenerContainer.addMessageListener(
-                    this, ChannelTopic.of(TrackingEventPublisher.riderChannel(id)));
-            return new HashSet<>();
-        });
-        orders.add(orderId);
-    }
-
-    private void unsubscribeRiderLocked(UUID orderId, UUID riderId) {
+    private void removeRiderMappingLocked(UUID orderId, UUID riderId) {
         Set<UUID> orders = riderToOrders.get(riderId);
         if (orders == null) {
             return;
@@ -374,34 +445,103 @@ public class OrderTrackingService implements MessageListener {
         orders.remove(orderId);
         if (orders.isEmpty()) {
             riderToOrders.remove(riderId);
-            listenerContainer.removeMessageListener(
-                    this, ChannelTopic.of(TrackingEventPublisher.riderChannel(riderId)));
         }
     }
 
-    private void broadcast(UUID orderId, List<SseEmitter> targets, OrderTrackingEvent event, boolean completeAfter) {
-        for (SseEmitter emitter : targets) {
-            boolean sent = sendEvent(emitter, event);
+    private void syncOrderTopic(UUID orderId) {
+        String topicName = TrackingEventPublisher.orderChannel(orderId);
+        synchronized (topicLock) {
+            boolean shouldBeSubscribed;
+            synchronized (subscriptionLock) {
+                shouldBeSubscribed = orderChannels.containsKey(orderId);
+            }
+            applyTopicStateLocked(topicName, shouldBeSubscribed);
+        }
+    }
+
+    private void syncRiderTopic(UUID riderId) {
+        String topicName = TrackingEventPublisher.riderChannel(riderId);
+        synchronized (topicLock) {
+            boolean shouldBeSubscribed;
+            synchronized (subscriptionLock) {
+                Set<UUID> orders = riderToOrders.get(riderId);
+                shouldBeSubscribed = orders != null && !orders.isEmpty();
+            }
+            applyTopicStateLocked(topicName, shouldBeSubscribed);
+        }
+    }
+
+    private void applyTopicStateLocked(String topicName, boolean shouldBeSubscribed) {
+        boolean currentlySubscribed = subscribedTopics.contains(topicName);
+        if (shouldBeSubscribed && !currentlySubscribed) {
+            listenerContainer.addMessageListener(this, ChannelTopic.of(topicName));
+            subscribedTopics.add(topicName);
+        } else if (!shouldBeSubscribed && currentlySubscribed) {
+            listenerContainer.removeMessageListener(this, ChannelTopic.of(topicName));
+            subscribedTopics.remove(topicName);
+        }
+    }
+
+    private void broadcast(UUID orderId, List<EmitterSession> targets, OrderTrackingEvent event, boolean completeAfter) {
+        for (EmitterSession session : targets) {
+            boolean deliverNow;
+            synchronized (session.lock) {
+                if (!session.snapshotSent) {
+                    session.pending.add(new BufferedEvent(event, completeAfter));
+                    deliverNow = false;
+                } else {
+                    deliverNow = true;
+                }
+            }
+            if (!deliverNow) {
+                continue;
+            }
+            boolean sent = sendEvent(session.emitter, event);
             if (!sent) {
-                unregisterEmitter(orderId, emitter);
+                unregisterEmitter(orderId, session);
             } else if (completeAfter) {
-                emitter.complete();
+                session.emitter.complete();
+            }
+        }
+    }
+
+    private void flushBufferedEvents(UUID orderId, EmitterSession session) {
+        while (true) {
+            List<BufferedEvent> batch;
+            synchronized (session.lock) {
+                if (session.pending.isEmpty()) {
+                    session.snapshotSent = true;
+                    return;
+                }
+                batch = new ArrayList<>(session.pending);
+                session.pending.clear();
+            }
+            for (BufferedEvent buffered : batch) {
+                boolean sent = sendEvent(session.emitter, buffered.event());
+                if (!sent) {
+                    unregisterEmitter(orderId, session);
+                    return;
+                }
+                if (buffered.completeAfter()) {
+                    session.emitter.complete();
+                    return;
+                }
             }
         }
     }
 
     private void sendHeartbeats() {
-        List<Map.Entry<UUID, SseEmitter>> targets = new ArrayList<>();
+        List<Map.Entry<UUID, EmitterSession>> targets = new ArrayList<>();
         synchronized (subscriptionLock) {
             for (OrderChannel channel : orderChannels.values()) {
-                for (SseEmitter emitter : channel.emitters) {
-                    targets.add(Map.entry(channel.orderId, emitter));
+                for (EmitterSession session : channel.sessions) {
+                    targets.add(Map.entry(channel.orderId, session));
                 }
             }
         }
-        for (Map.Entry<UUID, SseEmitter> entry : targets) {
+        for (Map.Entry<UUID, EmitterSession> entry : targets) {
             try {
-                entry.getValue().send(SseEmitter.event().comment("ping"));
+                entry.getValue().emitter.send(SseEmitter.event().comment("ping"));
             } catch (IOException | IllegalStateException ex) {
                 unregisterEmitter(entry.getKey(), entry.getValue());
             }
@@ -477,14 +617,29 @@ public class OrderTrackingService implements MessageListener {
         return status == OrderStatus.DELIVERED || status == OrderStatus.CANCELLED;
     }
 
+    private record BufferedEvent(OrderTrackingEvent event, boolean completeAfter) {
+    }
+
+    private static final class EmitterSession {
+        private final SseEmitter emitter;
+        private final Object lock = new Object();
+        private boolean snapshotSent;
+        private final List<BufferedEvent> pending = new ArrayList<>();
+
+        private EmitterSession(SseEmitter emitter) {
+            this.emitter = emitter;
+        }
+    }
+
     private static final class OrderChannel {
         private final UUID orderId;
         private OrderStatus status;
         private PaymentStatus paymentStatus;
         private UUID riderId;
+        private boolean updatedFromPubSub;
         private final Coordinates restaurantLocation;
         private final Coordinates deliveryLocation;
-        private final List<SseEmitter> emitters = new ArrayList<>();
+        private final List<EmitterSession> sessions = new ArrayList<>();
 
         private OrderChannel(
                 UUID orderId,
@@ -508,7 +663,7 @@ public class OrderTrackingService implements MessageListener {
             PaymentStatus paymentStatus,
             Coordinates restaurantLocation,
             Coordinates deliveryLocation,
-            List<SseEmitter> emitters
+            List<EmitterSession> sessions
     ) {
     }
 }

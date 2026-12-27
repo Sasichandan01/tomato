@@ -22,6 +22,7 @@ import org.springframework.data.geo.Metrics;
 import org.springframework.data.geo.Point;
 import org.springframework.data.redis.connection.RedisGeoCommands;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.data.redis.domain.geo.GeoReference;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -36,6 +37,8 @@ public class RiderLocationService {
 
     public static final String GEO_KEY = "riders:geo";
     public static final String LAST_SEEN_KEY = "riders:last_seen";
+
+    private static final DefaultRedisScript<Long> UPDATE_LOCATION_SCRIPT = buildUpdateLocationScript();
 
     private final StringRedisTemplate redisTemplate;
     private final RiderRepository riderRepository;
@@ -92,9 +95,14 @@ public class RiderLocationService {
         Instant now = clock.instant();
         String member = riderId.toString();
 
-        // Redis GEO expects longitude (x) first, latitude (y) second.
-        redisTemplate.opsForGeo().add(GEO_KEY, new Point(lng, lat), member);
-        redisTemplate.opsForHash().put(LAST_SEEN_KEY, member, Long.toString(now.toEpochMilli()));
+        // Atomically write Redis GEO (longitude first, latitude second) and last_seen timestamp.
+        redisTemplate.execute(
+                UPDATE_LOCATION_SCRIPT,
+                List.of(GEO_KEY, LAST_SEEN_KEY),
+                Double.toString(lng),
+                Double.toString(lat),
+                member,
+                Long.toString(now.toEpochMilli()));
 
         if (trackingEventPublisher != null) {
             trackingEventPublisher.publishRiderLocation(riderId, lat, lng, now);
@@ -203,5 +211,16 @@ public class RiderLocationService {
         } catch (IllegalArgumentException ex) {
             return null;
         }
+    }
+
+    private static DefaultRedisScript<Long> buildUpdateLocationScript() {
+        DefaultRedisScript<Long> script = new DefaultRedisScript<>();
+        script.setResultType(Long.class);
+        script.setScriptText("""
+                redis.call('GEOADD', KEYS[1], ARGV[1], ARGV[2], ARGV[3])
+                redis.call('HSET', KEYS[2], ARGV[3], ARGV[4])
+                return 1
+                """);
+        return script;
     }
 }

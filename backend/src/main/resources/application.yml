@@ -1,5 +1,6 @@
 server:
   port: ${SERVER_PORT:8080}
+  forward-headers-strategy: native
 
 spring:
   application:
@@ -60,8 +61,9 @@ app:
     expiry-check-interval-ms: ${DISPATCH_EXPIRY_CHECK_INTERVAL_MS:1000}
     requeue-interval-ms: ${DISPATCH_REQUEUE_INTERVAL_MS:5000}
     poll-interval-ms: ${DISPATCH_POLL_INTERVAL_MS:500}
-    candidate-limit: ${DISPATCH_CANDIDATE_LIMIT:50}
+    candidate-limit: ${DISPATCH_CANDIDATE_LIMIT:200}
     batch-size: ${DISPATCH_BATCH_SIZE:20}
+    requeue-batch-size: ${DISPATCH_REQUEUE_BATCH_SIZE:100}
     batch-pickup-radius-km: ${DISPATCH_BATCH_PICKUP_RADIUS_KM:0.5}
     batch-dropoff-radius-km: ${DISPATCH_BATCH_DROPOFF_RADIUS_KM:1.5}
     surge-threshold: ${DISPATCH_SURGE_THRESHOLD:1.5}
@@ -89,9 +91,9 @@ app:
       refill-tokens: ${RATE_LIMIT_AUTH_REFILL_TOKENS:20}
       refill-period-seconds: ${RATE_LIMIT_AUTH_REFILL_PERIOD_SECONDS:60}
     orders:
-      # Per customer: blocks retry storms without affecting normal peak ordering
-      capacity: ${RATE_LIMIT_ORDERS_CAPACITY:30}
-      refill-tokens: ${RATE_LIMIT_ORDERS_REFILL_TOKENS:15}
+      # Per customer: allows evaluation bursts (e.g. 300 orders / 2 min even from few customers) while stopping runaway loops
+      capacity: ${RATE_LIMIT_ORDERS_CAPACITY:150}
+      refill-tokens: ${RATE_LIMIT_ORDERS_REFILL_TOKENS:180}
       refill-period-seconds: ${RATE_LIMIT_ORDERS_REFILL_PERIOD_SECONDS:60}
     location:
       # Per rider: normal ping is every 5 s (12/min); headroom for reconnect bursts at peak

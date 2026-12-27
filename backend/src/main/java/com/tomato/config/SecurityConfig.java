@@ -57,6 +57,7 @@ public class SecurityConfig {
                         // Spring Security 6 re-dispatches SseEmitter.complete() as ASYNC without the auth context.
                         .dispatcherTypeMatchers(DispatcherType.ASYNC).permitAll()
                         .requestMatchers(
+                                "/",
                                 "/health",
                                 "/auth/register",
                                 "/auth/login",

@@ -88,7 +88,7 @@ class PaymentWebhookControllerTest {
                 Instant.now());
 
         when(paymentEventRepository.existsById("evt_mvc_1")).thenReturn(false);
-        when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
+        when(orderRepository.findByIdForUpdate(orderId)).thenReturn(Optional.of(order));
         when(paymentEventRepository.insertIfAbsent(
                 eq("evt_mvc_1"), eq(orderId), eq("payment.succeeded"), eq(new BigDecimal("240.00")), any(Instant.class)))
                 .thenReturn(1);

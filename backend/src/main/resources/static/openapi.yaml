@@ -633,7 +633,7 @@ paths:
                 amount: 500.00
       responses:
         "200":
-          description: Webhook processed (or ignored for non-`payment.succeeded` event types)
+          description: Webhook processed (or ignored for non-`payment.succeeded` event types; late payments on already-`CANCELLED` orders return `processed_cancelled_refund_needed`)
           content:
             application/json:
               schema:
@@ -645,6 +645,13 @@ paths:
                     eventId: evt_pay_123456
                     orderId: 5d2b2e90-7c4a-4b11-9d21-0123456789ab
                     orderStatus: ACCEPTED
+                    paymentStatus: PAID
+                processed_cancelled_refund_needed:
+                  value:
+                    status: processed_cancelled_refund_needed
+                    eventId: evt_pay_late_456
+                    orderId: 5d2b2e90-7c4a-4b11-9d21-0123456789ab
+                    orderStatus: CANCELLED
                     paymentStatus: PAID
                 ignored:
                   value:
@@ -1612,7 +1619,7 @@ components:
       properties:
         status:
           type: string
-          enum: [processed, ignored]
+          enum: [processed, processed_cancelled_refund_needed, ignored]
         eventId:
           type: string
         orderId:

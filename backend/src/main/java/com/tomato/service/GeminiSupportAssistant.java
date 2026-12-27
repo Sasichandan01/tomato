@@ -47,6 +47,7 @@ public class GeminiSupportAssistant implements SupportAssistant {
     private final RestClient restClient;
     private final String apiKey;
     private final String model;
+    private final long maxTotalDurationMs;
 
     @Autowired
     public GeminiSupportAssistant(
@@ -63,7 +64,8 @@ public class GeminiSupportAssistant implements SupportAssistant {
                 objectMapper,
                 buildRestClient(baseUrl, timeoutMs),
                 apiKey,
-                model);
+                model,
+                Math.max(timeoutMs, 500));
     }
 
     GeminiSupportAssistant(
@@ -73,12 +75,24 @@ public class GeminiSupportAssistant implements SupportAssistant {
             RestClient restClient,
             String apiKey,
             String model) {
+        this(orderFactsService, fallbackAssistant, objectMapper, restClient, apiKey, model, 15_000L);
+    }
+
+    GeminiSupportAssistant(
+            OrderFactsService orderFactsService,
+            TemplateSupportAssistant fallbackAssistant,
+            ObjectMapper objectMapper,
+            RestClient restClient,
+            String apiKey,
+            String model,
+            long maxTotalDurationMs) {
         this.orderFactsService = orderFactsService;
         this.fallbackAssistant = fallbackAssistant;
         this.objectMapper = objectMapper;
         this.restClient = restClient;
         this.apiKey = apiKey != null ? apiKey.trim() : "";
         this.model = model != null && !model.isBlank() ? model.trim() : "gemini-3.1-flash-lite";
+        this.maxTotalDurationMs = maxTotalDurationMs;
     }
 
     @Override
@@ -107,12 +121,20 @@ public class GeminiSupportAssistant implements SupportAssistant {
                 "parts", List.of(Map.of("text", "Order ID: " + orderId + "\nQuestion: " + question))));
 
         List<Map<String, Object>> tools = buildToolDeclarations();
+        long deadlineNanos = System.nanoTime() + Duration.ofMillis(maxTotalDurationMs).toNanos();
 
         for (int round = 0; round < MAX_TOOL_ROUNDS; round++) {
+            if (round > 0 && System.nanoTime() >= deadlineNanos) {
+                throw new IllegalStateException("Exceeded total Gemini support timeout budget");
+            }
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("systemInstruction", Map.of("parts", List.of(Map.of("text", SYSTEM_PROMPT))));
             body.put("contents", contents);
             body.put("tools", tools);
+            if (round == 0) {
+                body.put("toolConfig", Map.of(
+                        "functionCallingConfig", Map.of("mode", "ANY")));
+            }
 
             String rawResponse = restClient.post()
                     .uri("/v1beta/models/{model}:generateContent", model)

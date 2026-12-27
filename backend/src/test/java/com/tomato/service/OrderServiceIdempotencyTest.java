@@ -68,7 +68,7 @@ class OrderServiceIdempotencyTest {
 
     @Test
     void createOrderComputesTotalServerSideAndReturnsCreated() {
-        when(orderRepository.findByCustomerIdAndIdempotencyKey(customer.id(), "idem-1"))
+        when(orderRepository.findByCustomerIdAndIdempotencyKeyWithItems(customer.id(), "idem-1"))
                 .thenReturn(Optional.empty());
         when(restaurantRepository.existsById(restaurantId)).thenReturn(true);
         when(orderRepository.saveAndFlush(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
@@ -92,7 +92,7 @@ class OrderServiceIdempotencyTest {
     @Test
     void sameKeyAndSameBodyReplaysOriginalOrderEvenWithDifferentNumericScale() {
         AtomicReference<Order> stored = new AtomicReference<>();
-        when(orderRepository.findByCustomerIdAndIdempotencyKey(customer.id(), "idem-2"))
+        when(orderRepository.findByCustomerIdAndIdempotencyKeyWithItems(customer.id(), "idem-2"))
                 .thenAnswer(inv -> Optional.ofNullable(stored.get()));
         when(restaurantRepository.existsById(restaurantId)).thenReturn(true);
         when(orderRepository.saveAndFlush(any(Order.class))).thenAnswer(inv -> {
@@ -120,9 +120,42 @@ class OrderServiceIdempotencyTest {
     }
 
     @Test
+    void sameKeyWithReorderedItemsReplaysOriginalOrder() {
+        AtomicReference<Order> stored = new AtomicReference<>();
+        when(orderRepository.findByCustomerIdAndIdempotencyKeyWithItems(customer.id(), "idem-reorder"))
+                .thenAnswer(inv -> Optional.ofNullable(stored.get()));
+        when(restaurantRepository.existsById(restaurantId)).thenReturn(true);
+        when(orderRepository.saveAndFlush(any(Order.class))).thenAnswer(inv -> {
+            Order order = inv.getArgument(0);
+            stored.set(order);
+            return order;
+        });
+
+        CreateOrderRequest first = new CreateOrderRequest(
+                restaurantId,
+                List.of(
+                        new OrderItemRequest("Dosa", 2, new BigDecimal("80.00")),
+                        new OrderItemRequest("Idli", 1, new BigDecimal("40.00"))),
+                new Coordinates(12.9716, 77.5946));
+        CreateOrderRequest reordered = new CreateOrderRequest(
+                restaurantId,
+                List.of(
+                        new OrderItemRequest("Idli", 1, new BigDecimal("40.00")),
+                        new OrderItemRequest("Dosa", 2, new BigDecimal("80.00"))),
+                new Coordinates(12.9716, 77.5946));
+
+        CreateOrderResult firstResult = orderService.createOrder(first, "idem-reorder", customer);
+        CreateOrderResult retryResult = orderService.createOrder(reordered, "idem-reorder", customer);
+
+        assertFalse(firstResult.replayed());
+        assertTrue(retryResult.replayed());
+        assertEquals(firstResult.order().id(), retryResult.order().id());
+    }
+
+    @Test
     void sameKeyAndDifferentBodyReturns422() {
         AtomicReference<Order> stored = new AtomicReference<>();
-        when(orderRepository.findByCustomerIdAndIdempotencyKey(customer.id(), "idem-3"))
+        when(orderRepository.findByCustomerIdAndIdempotencyKeyWithItems(customer.id(), "idem-3"))
                 .thenAnswer(inv -> Optional.ofNullable(stored.get()));
         when(restaurantRepository.existsById(restaurantId)).thenReturn(true);
         when(orderRepository.saveAndFlush(any(Order.class))).thenAnswer(inv -> {
@@ -151,7 +184,7 @@ class OrderServiceIdempotencyTest {
     @Test
     void concurrentDuplicateInsertReReadsWinnerAndReplaysOnMatchingHash() {
         AtomicReference<Order> storedByOtherThread = new AtomicReference<>();
-        when(orderRepository.findByCustomerIdAndIdempotencyKey(customer.id(), "idem-race"))
+        when(orderRepository.findByCustomerIdAndIdempotencyKeyWithItems(customer.id(), "idem-race"))
                 .thenReturn(Optional.empty())
                 .thenAnswer(inv -> Optional.ofNullable(storedByOtherThread.get()));
         when(restaurantRepository.existsById(restaurantId)).thenReturn(true);
@@ -196,7 +229,7 @@ class OrderServiceIdempotencyTest {
                 "idem-race-diff",
                 "f".repeat(64),
                 Instant.now());
-        when(orderRepository.findByCustomerIdAndIdempotencyKey(customer.id(), "idem-race-diff"))
+        when(orderRepository.findByCustomerIdAndIdempotencyKeyWithItems(customer.id(), "idem-race-diff"))
                 .thenReturn(Optional.empty())
                 .thenReturn(Optional.of(winner));
         when(restaurantRepository.existsById(restaurantId)).thenReturn(true);
@@ -216,7 +249,7 @@ class OrderServiceIdempotencyTest {
 
     @Test
     void missingRestaurantReturns404() {
-        when(orderRepository.findByCustomerIdAndIdempotencyKey(customer.id(), "idem-404"))
+        when(orderRepository.findByCustomerIdAndIdempotencyKeyWithItems(customer.id(), "idem-404"))
                 .thenReturn(Optional.empty());
         when(restaurantRepository.existsById(restaurantId)).thenReturn(false);
 
@@ -259,7 +292,7 @@ class OrderServiceIdempotencyTest {
         order.markPaid();
         order.applyStatus(OrderStatus.ACCEPTED, Instant.now());
 
-        when(orderRepository.findById(order.getId())).thenReturn(Optional.of(order));
+        when(orderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
         when(orderRepository.save(order)).thenReturn(order);
 
         AuthenticatedUser restaurant = new AuthenticatedUser(restaurantId, Role.RESTAURANT);
@@ -293,7 +326,7 @@ class OrderServiceIdempotencyTest {
                 Instant.now());
         order.markPaid();
 
-        when(orderRepository.findById(order.getId())).thenReturn(Optional.of(order));
+        when(orderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
         when(orderRepository.save(order)).thenReturn(order);
 
         AuthenticatedUser restaurant = new AuthenticatedUser(restaurantId, Role.RESTAURANT);
@@ -321,7 +354,7 @@ class OrderServiceIdempotencyTest {
                 "a".repeat(64),
                 Instant.now());
         order.assignRider(riderId);
-        when(orderRepository.findById(order.getId())).thenReturn(Optional.of(order));
+        when(orderRepository.findByIdWithItems(order.getId())).thenReturn(Optional.of(order));
 
         assertEquals(order.getId(), orderService.getOrder(order.getId(), customer).id());
         assertEquals(order.getId(), orderService.getOrder(order.getId(), new AuthenticatedUser(restaurantId, Role.RESTAURANT)).id());

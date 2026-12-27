@@ -248,16 +248,16 @@ public class OrderFactsService {
 
         if (status == OrderStatus.READY) {
             if (!order.riderAssigned()) {
+                if (order.hasPendingOffer()) {
+                    return new SupportDelayClassification(
+                            DelayReason.ON_TIME,
+                            "Order is ready and a delivery offer is pending with a nearby rider.");
+                }
                 if (order.expiredOfferCount() > 0) {
                     return new SupportDelayClassification(
                             DelayReason.OFFER_TIMED_OUT,
                             order.expiredOfferCount()
                                     + " rider offer(s) timed out while assigning this order. Dispatch is retrying nearby riders.");
-                }
-                if (order.hasPendingOffer()) {
-                    return new SupportDelayClassification(
-                            DelayReason.ON_TIME,
-                            "Order is ready and a delivery offer is pending with a nearby rider.");
                 }
                 return new SupportDelayClassification(
                         DelayReason.NO_RIDER_AVAILABLE,

@@ -2,6 +2,7 @@ package com.tomato.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -11,6 +12,7 @@ import com.tomato.dto.NearbyRider;
 import com.tomato.dto.SurgeStatusResponse;
 import com.tomato.repository.DeliveryOfferRepository;
 import com.tomato.repository.OrderRepository;
+import com.tomato.repository.RiderCountProjection;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -48,7 +50,7 @@ class SurgeEvaluatorTest {
 
     @Test
     void evaluatesNormalModeBelowThreshold() {
-        when(orderRepository.countUnassignedReadyOrders()).thenReturn(2L);
+        when(orderRepository.countUnassignedReadyOrdersNear(LAT, LNG, 5.0)).thenReturn(2L);
         when(riderLocationService.findNearbyOnlineRiders(LAT, LNG, 5.0, Integer.MAX_VALUE))
                 .thenReturn(List.of(nearby(1.0), nearby(2.0)));
 
@@ -63,7 +65,7 @@ class SurgeEvaluatorTest {
 
     @Test
     void evaluatesSurgeModeAtOrAboveThresholdAndExpandsRadius() {
-        when(orderRepository.countUnassignedReadyOrders()).thenReturn(3L);
+        when(orderRepository.countUnassignedReadyOrdersNear(LAT, LNG, 5.0)).thenReturn(3L);
         when(riderLocationService.findNearbyOnlineRiders(LAT, LNG, 5.0, Integer.MAX_VALUE))
                 .thenReturn(List.of(nearby(1.0), nearby(2.0)));
 
@@ -79,13 +81,13 @@ class SurgeEvaluatorTest {
         when(riderLocationService.findNearbyOnlineRiders(LAT, LNG, 5.0, Integer.MAX_VALUE))
                 .thenReturn(List.of());
 
-        when(orderRepository.countUnassignedReadyOrders()).thenReturn(0L);
+        when(orderRepository.countUnassignedReadyOrdersNear(LAT, LNG, 5.0)).thenReturn(0L);
         SurgeStatusResponse calm = surgeEvaluator.evaluate(LAT, LNG);
         assertThat(calm.surging()).isFalse();
         assertThat(calm.demandSupplyRatio()).isEqualTo(0.0);
         assertThat(calm.activeSearchRadiusKm()).isEqualTo(5.0);
 
-        when(orderRepository.countUnassignedReadyOrders()).thenReturn(2L);
+        when(orderRepository.countUnassignedReadyOrdersNear(LAT, LNG, 5.0)).thenReturn(2L);
         SurgeStatusResponse surging = surgeEvaluator.evaluate(LAT, LNG);
         assertThat(surging.surging()).isTrue();
         assertThat(surging.demandSupplyRatio()).isEqualTo(2.0);
@@ -104,19 +106,17 @@ class SurgeEvaluatorTest {
     }
 
     @Test
-    void rankCandidatesAppliesLoadPenaltyDuringSurge() {
+    void rankCandidatesAppliesLoadPenaltyDuringSurgeUsingBatchedQueries() {
         NearbyRider closerBusy = nearby(0.5); // 1 active + 1 pending = 2 => score 0.5 + 2.0 = 2.5
         NearbyRider fartherIdle = nearby(1.2); // 0 active + 0 pending = 0 => score 1.2
         NearbyRider midLight = nearby(0.9); // 1 active + 0 pending = 1 => score 1.9
 
-        when(orderRepository.countActiveOrdersByRiderId(closerBusy.riderId())).thenReturn(1L);
-        when(deliveryOfferRepository.countActivePendingOffersByRider(eq(closerBusy.riderId()), eq(NOW))).thenReturn(1L);
-
-        when(orderRepository.countActiveOrdersByRiderId(fartherIdle.riderId())).thenReturn(0L);
-        when(deliveryOfferRepository.countActivePendingOffersByRider(eq(fartherIdle.riderId()), eq(NOW))).thenReturn(0L);
-
-        when(orderRepository.countActiveOrdersByRiderId(midLight.riderId())).thenReturn(1L);
-        when(deliveryOfferRepository.countActivePendingOffersByRider(eq(midLight.riderId()), eq(NOW))).thenReturn(0L);
+        when(orderRepository.countActiveOrdersByRiderIds(anyCollection()))
+                .thenReturn(List.of(
+                        count(closerBusy.riderId(), 1L),
+                        count(midLight.riderId(), 1L)));
+        when(deliveryOfferRepository.countActivePendingOffersByRiderIds(anyCollection(), eq(NOW)))
+                .thenReturn(List.of(count(closerBusy.riderId(), 1L)));
 
         List<NearbyRider> ranked = surgeEvaluator.rankCandidates(List.of(closerBusy, midLight, fartherIdle), true);
 
@@ -128,10 +128,10 @@ class SurgeEvaluatorTest {
         NearbyRider closerWithLoad = nearby(0.5); // 1 active => score 1.5
         NearbyRider fartherIdle = nearby(1.5); // 0 active => score 1.5
 
-        when(orderRepository.countActiveOrdersByRiderId(closerWithLoad.riderId())).thenReturn(1L);
-        when(deliveryOfferRepository.countActivePendingOffersByRider(eq(closerWithLoad.riderId()), eq(NOW))).thenReturn(0L);
-        when(orderRepository.countActiveOrdersByRiderId(fartherIdle.riderId())).thenReturn(0L);
-        when(deliveryOfferRepository.countActivePendingOffersByRider(eq(fartherIdle.riderId()), eq(NOW))).thenReturn(0L);
+        when(orderRepository.countActiveOrdersByRiderIds(anyCollection()))
+                .thenReturn(List.of(count(closerWithLoad.riderId(), 1L)));
+        when(deliveryOfferRepository.countActivePendingOffersByRiderIds(anyCollection(), eq(NOW)))
+                .thenReturn(List.of());
 
         List<NearbyRider> ranked = surgeEvaluator.rankCandidates(List.of(fartherIdle, closerWithLoad), true);
 
@@ -152,6 +152,20 @@ class SurgeEvaluatorTest {
                 orderRepository, deliveryOfferRepository, riderLocationService,
                 5.0, 8.0, 1.5, -0.5, Clock.fixed(NOW, ZoneOffset.UTC)))
                 .isInstanceOf(IllegalStateException.class);
+    }
+
+    private static RiderCountProjection count(UUID riderId, long value) {
+        return new RiderCountProjection() {
+            @Override
+            public UUID getRiderId() {
+                return riderId;
+            }
+
+            @Override
+            public long getCount() {
+                return value;
+            }
+        };
     }
 
     private static NearbyRider nearby(double distanceKm) {

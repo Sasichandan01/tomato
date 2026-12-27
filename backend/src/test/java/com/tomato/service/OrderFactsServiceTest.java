@@ -155,7 +155,11 @@ class OrderFactsServiceTest {
         when(deliveryOfferRepository.existsByOrderIdAndStatus(orderId, DeliveryOfferStatus.PENDING)).thenReturn(true);
         assertThat(service.classifyDelayReason(orderId).reason()).isEqualTo(DelayReason.ON_TIME);
 
+        // An active pending offer takes precedence over earlier expired offers.
         when(deliveryOfferRepository.countByOrderIdAndStatus(orderId, DeliveryOfferStatus.EXPIRED)).thenReturn(2L);
+        assertThat(service.classifyDelayReason(orderId).reason()).isEqualTo(DelayReason.ON_TIME);
+
+        when(deliveryOfferRepository.existsByOrderIdAndStatus(orderId, DeliveryOfferStatus.PENDING)).thenReturn(false);
         SupportDelayClassification timedOut = service.classifyDelayReason(orderId);
         assertThat(timedOut.reason()).isEqualTo(DelayReason.OFFER_TIMED_OUT);
         assertThat(timedOut.summary()).contains("2");

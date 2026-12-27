@@ -70,6 +70,11 @@ public class OfferExpiryService {
 
     @Transactional(readOnly = true)
     public List<UUID> findUnassignedReadyOrderIds(int limit) {
-        return orderRepository.findUnassignedReadyOrderIds(limit);
+        return findUnassignedReadyOrderIds(limit, 0);
+    }
+
+    @Transactional(readOnly = true)
+    public List<UUID> findUnassignedReadyOrderIds(int limit, int offset) {
+        return orderRepository.findUnassignedReadyOrderIds(limit, Math.max(0, offset));
     }
 }

@@ -21,6 +21,7 @@ import java.math.RoundingMode;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
@@ -96,7 +97,7 @@ public class OrderService {
 
         String requestHash = computeRequestHash(request);
 
-        Optional<Order> existing = orderRepository.findByCustomerIdAndIdempotencyKey(actor.id(), idempotencyKey);
+        Optional<Order> existing = orderRepository.findByCustomerIdAndIdempotencyKeyWithItems(actor.id(), idempotencyKey);
         if (existing.isPresent()) {
             return resolveReplay(existing.get(), requestHash);
         }
@@ -135,7 +136,7 @@ public class OrderService {
         } catch (DataIntegrityViolationException ex) {
             // Re-read outside the aborted insert transaction to handle concurrent duplicate submits.
             Order winner = orderRepository
-                    .findByCustomerIdAndIdempotencyKey(actor.id(), idempotencyKey)
+                    .findByCustomerIdAndIdempotencyKeyWithItems(actor.id(), idempotencyKey)
                     .orElseThrow(() -> ex);
             return resolveReplay(winner, requestHash);
         }
@@ -143,7 +144,7 @@ public class OrderService {
 
     @Transactional(readOnly = true)
     public OrderResponse getOrder(UUID orderId, AuthenticatedUser actor) {
-        Order order = orderRepository.findById(orderId)
+        Order order = orderRepository.findByIdWithItems(orderId)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Order not found"));
         ensureCanView(order, actor);
         return OrderResponse.from(order);
@@ -151,7 +152,7 @@ public class OrderService {
 
     @Transactional
     public OrderResponse updateOrderStatus(UUID orderId, OrderStatus targetStatus, AuthenticatedUser actor) {
-        Order order = orderRepository.findById(orderId)
+        Order order = orderRepository.findByIdForUpdate(orderId)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Order not found"));
 
         orderStateMachine.validateTransition(order, targetStatus, actor);
@@ -213,6 +214,10 @@ public class OrderService {
                         item.name().trim(),
                         item.quantity(),
                         scaleMoney(item.unitPrice()).toPlainString()))
+                .sorted(Comparator
+                        .comparing(CanonicalItem::name)
+                        .thenComparingInt(CanonicalItem::quantity)
+                        .thenComparing(CanonicalItem::unitPrice))
                 .toList();
         CanonicalOrderPayload payload = new CanonicalOrderPayload(
                 request.restaurantId().toString(),

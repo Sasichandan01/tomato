@@ -43,6 +43,7 @@ class RateLimitServiceTest {
     void routesEndpointsToExpectedBuckets() {
         assertThat(service.resolveBucket("POST", "/auth/login").name()).isEqualTo("auth");
         assertThat(service.resolveBucket("POST", "/auth/register").name()).isEqualTo("auth");
+        assertThat(service.resolveBucket("GET", "/auth/me").name()).isEqualTo("api");
         assertThat(service.resolveBucket("POST", "/api/orders").name()).isEqualTo("orders");
         assertThat(service.resolveBucket("GET", "/api/orders/123").name()).isEqualTo("api");
         assertThat(service.resolveBucket("POST", "/api/riders/abc-123/location").name()).isEqualTo("location");

@@ -91,7 +91,7 @@ class PaymentWebhookServiceTest {
         UUID orderId = UUID.randomUUID();
         Order order = newOrder(orderId, new BigDecimal("240.00"));
         when(paymentEventRepository.existsById("evt_1")).thenReturn(false);
-        when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
+        when(orderRepository.findByIdForUpdate(orderId)).thenReturn(Optional.of(order));
         when(paymentEventRepository.insertIfAbsent(
                 eq("evt_1"), eq(orderId), eq("payment.succeeded"), eq(new BigDecimal("240.00")), any(Instant.class)))
                 .thenReturn(1);
@@ -122,9 +122,25 @@ class PaymentWebhookServiceTest {
         ApiException ex = assertThrows(ApiException.class, () -> service.handleWebhook(sign(body), body));
 
         assertEquals(HttpStatus.CONFLICT, ex.getStatus());
-        verify(orderRepository, never()).findById(any());
+        verify(orderRepository, never()).findByIdForUpdate(any());
         verify(orderRepository, never()).save(any());
         verify(paymentEventRepository, never()).insertIfAbsent(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void differentEventIdForAlreadyPaidOrderReturns409WithNoSideEffects() throws Exception {
+        UUID orderId = UUID.randomUUID();
+        Order order = newOrder(orderId, new BigDecimal("240.00"));
+        order.markPaid();
+        when(paymentEventRepository.existsById("evt_new")).thenReturn(false);
+        when(orderRepository.findByIdForUpdate(orderId)).thenReturn(Optional.of(order));
+
+        byte[] body = payload("evt_new", "payment.succeeded", orderId, "240.00");
+        ApiException ex = assertThrows(ApiException.class, () -> service.handleWebhook(sign(body), body));
+
+        assertEquals(HttpStatus.CONFLICT, ex.getStatus());
+        verify(paymentEventRepository, never()).insertIfAbsent(any(), any(), any(), any(), any());
+        verify(orderRepository, never()).save(any());
     }
 
     @Test
@@ -132,7 +148,7 @@ class PaymentWebhookServiceTest {
         UUID orderId = UUID.randomUUID();
         Order order = newOrder(orderId, new BigDecimal("150.00"));
         when(paymentEventRepository.existsById("evt_race")).thenReturn(false);
-        when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
+        when(orderRepository.findByIdForUpdate(orderId)).thenReturn(Optional.of(order));
         when(paymentEventRepository.insertIfAbsent(
                 eq("evt_race"), eq(orderId), eq("payment.succeeded"), eq(new BigDecimal("150.00")), any(Instant.class)))
                 .thenReturn(0);
@@ -149,7 +165,7 @@ class PaymentWebhookServiceTest {
         UUID orderId = UUID.randomUUID();
         Order order = newOrder(orderId, new BigDecimal("240.00"));
         when(paymentEventRepository.existsById("evt_bad_amt")).thenReturn(false);
-        when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
+        when(orderRepository.findByIdForUpdate(orderId)).thenReturn(Optional.of(order));
 
         byte[] body = payload("evt_bad_amt", "payment.succeeded", orderId, "239.99");
         ApiException ex = assertThrows(ApiException.class, () -> service.handleWebhook(sign(body), body));
@@ -165,7 +181,7 @@ class PaymentWebhookServiceTest {
     void missingOrderReturns404AndDoesNotRecordEvent() throws Exception {
         UUID orderId = UUID.randomUUID();
         when(paymentEventRepository.existsById("evt_404")).thenReturn(false);
-        when(orderRepository.findById(orderId)).thenReturn(Optional.empty());
+        when(orderRepository.findByIdForUpdate(orderId)).thenReturn(Optional.empty());
 
         byte[] body = payload("evt_404", "payment.succeeded", orderId, "100.00");
         ApiException ex = assertThrows(ApiException.class, () -> service.handleWebhook(sign(body), body));
@@ -180,7 +196,7 @@ class PaymentWebhookServiceTest {
         Order order = newOrder(orderId, new BigDecimal("180.00"));
         order.applyStatus(OrderStatus.CANCELLED, Instant.ofEpochSecond(NOW_SECONDS - 10));
         when(paymentEventRepository.existsById("evt_cancel")).thenReturn(false);
-        when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
+        when(orderRepository.findByIdForUpdate(orderId)).thenReturn(Optional.of(order));
         when(paymentEventRepository.insertIfAbsent(
                 eq("evt_cancel"), eq(orderId), eq("payment.succeeded"), eq(new BigDecimal("180.00")), any(Instant.class)))
                 .thenReturn(1);
@@ -189,7 +205,7 @@ class PaymentWebhookServiceTest {
         byte[] body = payload("evt_cancel", "payment.succeeded", orderId, "180.00");
         PaymentWebhookResponse response = service.handleWebhook(sign(body), body);
 
-        assertEquals("processed", response.status());
+        assertEquals("processed_cancelled_refund_needed", response.status());
         assertEquals(OrderStatus.CANCELLED, response.orderStatus());
         assertEquals(PaymentStatus.PAID, response.paymentStatus());
         assertNull(order.getAcceptedAt());
@@ -208,7 +224,7 @@ class PaymentWebhookServiceTest {
         assertEquals("evt_other", response.eventId());
         assertNull(response.orderId());
         verify(paymentEventRepository, never()).insertIfAbsent(any(), any(), any(), any(), any());
-        verify(orderRepository, never()).findById(any());
+        verify(orderRepository, never()).findByIdForUpdate(any());
     }
 
     @Test

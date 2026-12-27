@@ -41,7 +41,8 @@ public class RateLimitFilter extends OncePerRequestFilter {
             return true;
         }
         String path = request.getRequestURI();
-        return path.equals("/health")
+        return path.equals("/")
+                || path.equals("/health")
                 || path.equals("/api/payments/webhook")
                 || path.equals("/api/eval/actors")
                 || path.equals("/docs")
@@ -91,13 +92,8 @@ public class RateLimitFilter extends OncePerRequestFilter {
     }
 
     private String resolveClientIp(HttpServletRequest request) {
-        String forwardedFor = request.getHeader("X-Forwarded-For");
-        if (forwardedFor != null && !forwardedFor.isBlank()) {
-            String firstIp = forwardedFor.split(",")[0].trim();
-            if (!firstIp.isEmpty()) {
-                return firstIp;
-            }
-        }
+        // Rely on container forwarded-header handling (server.forward-headers-strategy: native)
+        // so spoofed client X-Forwarded-For headers cannot bypass IP-based rate limits.
         String remoteAddr = request.getRemoteAddr();
         return (remoteAddr == null || remoteAddr.isBlank()) ? "unknown" : remoteAddr;
     }

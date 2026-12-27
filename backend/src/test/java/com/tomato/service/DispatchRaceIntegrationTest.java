@@ -3,6 +3,10 @@ package com.tomato.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.tomato.dto.Coordinates;
+import com.tomato.dto.CreateOrderRequest;
+import com.tomato.dto.CreateOrderResult;
+import com.tomato.dto.OrderItemRequest;
 import com.tomato.entity.DeliveryOffer;
 import com.tomato.entity.DeliveryOfferStatus;
 import com.tomato.entity.Order;
@@ -85,6 +89,9 @@ class DispatchRaceIntegrationTest {
 
     @Autowired
     private OrderRepository orderRepository;
+
+    @Autowired
+    private OrderService orderService;
 
     @Autowired
     private DeliveryOfferRepository deliveryOfferRepository;
@@ -339,6 +346,72 @@ class DispatchRaceIntegrationTest {
 
         assertThat(orderRepository.findById(order1Id).orElseThrow().getBatchId()).isNull();
         assertThat(orderRepository.findById(farOrderId).orElseThrow().getBatchId()).isNull();
+    }
+
+    @Test
+    void countUnassignedReadyOrdersNearScopesDemandToRadius() {
+        UUID customerId = createUser(Role.CUSTOMER);
+        UUID nearRest = createRestaurant(BASE_LAT, BASE_LNG);
+        UUID farRest = createRestaurant(BASE_LAT + 0.1, BASE_LNG); // ~11.1 km away
+
+        createReadyOrder(customerId, nearRest);
+        createReadyOrder(customerId, farRest);
+
+        long within5Km = orderRepository.countUnassignedReadyOrdersNear(BASE_LAT, BASE_LNG, 5.0);
+        long within20Km = orderRepository.countUnassignedReadyOrdersNear(BASE_LAT, BASE_LNG, 20.0);
+
+        assertThat(within5Km).isEqualTo(1L);
+        assertThat(within20Km).isEqualTo(2L);
+    }
+
+    @Test
+    void enqueueAllPipelinesOrdersOntoRedisStreamForWorkerConsumption() {
+        UUID customerId = createUser(Role.CUSTOMER);
+        UUID restId = createRestaurant(BASE_LAT, BASE_LNG);
+        UUID rider1 = createRider(2, BASE_LAT, BASE_LNG);
+        UUID rider2 = createRider(2, BASE_LAT + 0.001, BASE_LNG);
+        UUID order1 = createReadyOrder(customerId, restId);
+        UUID order2 = createReadyOrder(customerId, restId);
+
+        DispatchWorker worker = new DispatchWorker(
+                redisTemplate, dispatchService, "dispatch:orders", "dispatch-workers", 10);
+        worker.pollStream();
+
+        dispatchQueuePublisher.enqueueAll(List.of(order1, order2));
+        worker.pollStream();
+
+        Instant now = Instant.now();
+        List<DeliveryOffer> rider1Offers = deliveryOfferRepository.findActivePendingOffersByRider(rider1, now);
+        List<DeliveryOffer> rider2Offers = deliveryOfferRepository.findActivePendingOffersByRider(rider2, now);
+        assertThat(rider1Offers.size() + rider2Offers.size()).isEqualTo(2);
+    }
+
+    @Test
+    void createOrderIdempotencyReplayFetchesLazyItemsWithoutOpenInView() {
+        UUID customerId = createUser(Role.CUSTOMER);
+        UUID restId = createRestaurant(BASE_LAT, BASE_LNG);
+        AuthenticatedUser customer = new AuthenticatedUser(customerId, Role.CUSTOMER);
+
+        CreateOrderRequest request = new CreateOrderRequest(
+                restId,
+                List.of(
+                        new OrderItemRequest("Dosa", 2, new BigDecimal("80.00")),
+                        new OrderItemRequest("Coffee", 1, new BigDecimal("40.00"))),
+                new Coordinates(BASE_LAT + 0.01, BASE_LNG + 0.01));
+        CreateOrderRequest reorderedRetry = new CreateOrderRequest(
+                restId,
+                List.of(
+                        new OrderItemRequest("Coffee", 1, new BigDecimal("40.00")),
+                        new OrderItemRequest("Dosa", 2, new BigDecimal("80.00"))),
+                new Coordinates(BASE_LAT + 0.01, BASE_LNG + 0.01));
+
+        CreateOrderResult created = orderService.createOrder(request, "idem-real-db", customer);
+        CreateOrderResult replayed = orderService.createOrder(reorderedRetry, "idem-real-db", customer);
+
+        assertThat(created.replayed()).isFalse();
+        assertThat(replayed.replayed()).isTrue();
+        assertThat(replayed.order().id()).isEqualTo(created.order().id());
+        assertThat(replayed.order().items()).hasSize(2);
     }
 
     private Callable<Void> acceptTask(

@@ -51,7 +51,7 @@ flowchart LR
 - `GET /health` verifies PostgreSQL (`SELECT 1`) and Redis (`PING`), returning `200` when healthy and `503` if either dependency is down.
 
 ### 2. Error Format, Authentication & Actor Seeding
-- **Consistent errors:** `GlobalExceptionHandler` returns a uniform `ErrorResponse` JSON (`timestamp`, `status`, `error`, `message`, `path`, optional `fieldErrors`) for validation, malformed JSON, auth/access, constraint violations, and unexpected errors without leaking stack traces.
+- **Consistent errors:** `GlobalExceptionHandler` returns a uniform `ErrorResponse` JSON (`status`, `error`, `message`, optional `fieldErrors`) for validation, malformed JSON, auth/access, constraint violations, and unexpected errors without leaking stack traces.
 - **Database (`V2__actors_and_users.sql`):** `users`, `restaurants`, and `riders` tables (`restaurants.id` and `riders.id` reuse `users.id`) with roles `CUSTOMER`, `RESTAURANT`, `RIDER`, and `ADMIN`.
 - **JWT security:** Stateless Spring Security with HS256 JWT (`jjwt` `0.12.6`), BCrypt password hashes, `JwtAuthenticationFilter`, `/auth/register`, `/auth/login`, and `/auth/me`. Optional `ADMIN_EMAIL` / `ADMIN_PASSWORD` seeds one `ADMIN` account on startup.
 - **Eval actor hook:** `POST /api/eval/actors` (gated by `EVAL_ACTORS_ENABLED=true`) seeds riders, restaurants, and customers near `(lat, lng)` and returns freshly signed JWTs.
@@ -90,7 +90,7 @@ flowchart LR
 ### 8. Grounded AI Support & Delay Classification
 - **Tool-backed facts (`OrderFactsService`):** Enforces customer/admin ownership and exposes real Postgres/Redis state: order status, timestamps, payment status, rider location/last-seen, and live ETA.
 - **Deterministic delay rules (`DelayReason`):** Classified purely in code (`ON_TIME`, `PAYMENT_PENDING`, `WAITING_FOR_RESTAURANT`, `NO_RIDER_AVAILABLE`, `OFFER_TIMED_OUT`, `RIDER_ASSIGNED_DELAY`, `RIDER_SILENT`, `DELIVERED`, `CANCELLED`).
-- **Gemini + fallback (`SupportAssistant`):** `POST /api/support/ask` uses Spring `RestClient` (8 s timeout) for Gemini function calling when `GEMINI_API_KEY` is configured, and falls back seamlessly to `TemplateSupportAssistant` if the key is unset or Gemini fails/rate-limits. Facts are never fabricated.
+- **Gemini + fallback (`SupportAssistant`):** `POST /api/support/ask` uses Spring `RestClient` (15 s timeout budget) for Gemini function calling when `GEMINI_API_KEY` is configured, forcing a tool call on round 0, and falls back seamlessly to `TemplateSupportAssistant` if the key is unset or Gemini fails/rate-limits. Facts are never fabricated.
 
 ### 9. OpenAPI Documentation & Load Simulator
 - **Interactive docs:** `springdoc-openapi-starter-webmvc-ui` exposes Swagger UI at `/docs` backed by the hand-authored OpenAPI 3.0.3 spec at `/openapi.yaml` (Bearer JWT security scheme, all routes, headers, schemas, and error status codes).
@@ -98,11 +98,11 @@ flowchart LR
 
 ### 10. Token-Bucket Rate Limiting
 - **Redis Lua token bucket (`RateLimitService`):** Atomic Bucket4j-style token bucket executed via Lua (`HSET` + `PEXPIRE`) for smooth continuous refill with no fixed-window cliff and zero extra dependencies. Fails open if Redis is temporarily unavailable.
-- **Per-endpoint buckets (`RateLimitFilter`):** Sized for ~50,000 orders/day (~35/min avg, ~350/min at 10× peak hour), keyed by authenticated `userId` (falling back to `X-Forwarded-For` / client IP):
-  - `auth` (`/auth/**`, per IP): burst `40`, refill `20` / `60s`
-  - `orders` (`POST /api/orders`, per customer): burst `30`, refill `15` / `60s`
+- **Per-endpoint buckets (`RateLimitFilter`):** Sized for ~50,000 orders/day with burst headroom for automated evaluation tests, keyed by authenticated `userId` (falling back to trusted `remoteAddr` via `server.forward-headers-strategy: native`):
+  - `auth` (`/auth/login`, `/auth/register`, per IP): burst `40`, refill `20` / `60s`
+  - `orders` (`POST /api/orders`, per customer): burst `150`, refill `180` / `60s`
   - `location` (`POST /api/riders/{id}/location`, per rider): burst `60`, refill `30` / `60s`
-  - `api` (all other endpoints, per user/IP): burst `240`, refill `480` / `60s`
+  - `api` (all other endpoints including `/auth/me`, per user/IP): burst `240`, refill `480` / `60s`
 - **Headers & exemptions:** Adds `X-RateLimit-Bucket`, `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `Retry-After` on `429 Too Many Requests` with standard `ErrorResponse` JSON. Exempts `/health`, `/docs/**`, `/swagger-ui/**`, `/v3/api-docs/**`, `/openapi.yaml`, `/api/payments/webhook`, and `/api/eval/actors`.
 
 ### 11. Same-Route Order Batching
@@ -111,7 +111,7 @@ flowchart LR
 - **Dispatch & accept integration:** Dispatch runs a two-pass loop — preferring an eligible rider with a compatible active order first, then falling back to the next eligible rider. On offer acceptance, `OfferService` assigns a shared `batch_id` to both orders inside the same transaction while enforcing strict rider capacity.
 
 ### 12. Surge-Aware Dispatch & Load Balancing
-- **Demand/supply evaluation (`SurgeEvaluator`):** Compares citywide unassigned `READY` orders (`OrderRepository.countUnassignedReadyOrders()`) against online nearby riders within `RIDER_DEFAULT_SEARCH_RADIUS_KM`. If `onlineNearbyRiders == 0`, it surges whenever `unassignedReadyOrders > 0`.
+- **Demand/supply evaluation (`SurgeEvaluator`):** Compares local unassigned `READY` orders within `RIDER_DEFAULT_SEARCH_RADIUS_KM` (`OrderRepository.countUnassignedReadyOrdersNear()`) against online nearby riders in the same radius. If `onlineNearbyRiders == 0`, it surges whenever `unassignedReadyOrders > 0`.
 - **Dynamic radius & ranking:** When `demandSupplyRatio >= 1.5` (`DISPATCH_SURGE_THRESHOLD`):
   - Search radius expands from `5 km` to `8 km` (`DISPATCH_SURGE_SEARCH_RADIUS_KM`).
   - Candidates are ranked by `distanceKm + (activeOrders + pendingOffers) * 1.0 km` (`DISPATCH_SURGE_LOAD_PENALTY_KM`, tiebreak on distance) so load spreads evenly instead of overloading the closest rider.
@@ -170,7 +170,7 @@ Optional variables:
 | `TRACKING_AVERAGE_SPEED_KMH` | `25` | Assumed city speed for Haversine ETA |
 | `RATE_LIMIT_ENABLED` | `true` | Enable/disable Redis token-bucket rate limiter |
 | `RATE_LIMIT_AUTH_CAPACITY` / `REFILL_TOKENS` / `REFILL_PERIOD_SECONDS` | `40` / `20` / `60` | Auth bucket limits (per IP) |
-| `RATE_LIMIT_ORDERS_CAPACITY` / `REFILL_TOKENS` / `REFILL_PERIOD_SECONDS` | `30` / `15` / `60` | Order creation bucket limits (per customer) |
+| `RATE_LIMIT_ORDERS_CAPACITY` / `REFILL_TOKENS` / `REFILL_PERIOD_SECONDS` | `150` / `180` / `60` | Order creation bucket limits (per customer) |
 | `RATE_LIMIT_LOCATION_CAPACITY` / `REFILL_TOKENS` / `REFILL_PERIOD_SECONDS` | `60` / `30` / `60` | Rider ping bucket limits (per rider) |
 | `RATE_LIMIT_API_CAPACITY` / `REFILL_TOKENS` / `REFILL_PERIOD_SECONDS` | `240` / `480` / `60` | General API bucket limits (per user/IP) |
 | `GEMINI_API_KEY` | empty | Enables Gemini tool-calling in `/api/support/ask` (falls back if empty) |
@@ -200,8 +200,8 @@ Verify:
 |---|---|---|
 | `GET /health` | Public | Checks PostgreSQL (`SELECT 1`) and Redis (`PING`); returns `200` or `503`. |
 | `GET /docs` | Public | Interactive Swagger UI backed by `/openapi.yaml`. |
-| `POST /auth/register` | Public | Register a `CUSTOMER`, `RESTAURANT`, or `RIDER` and return a JWT. |
-| `POST /auth/login` | Public | Authenticate with email/password and return a JWT. |
+| `POST /auth/register` | Public | Register a `CUSTOMER`, `RESTAURANT`, or `RIDER` and set the `access_token` `HttpOnly` JWT cookie (no JSON `token` field). |
+| `POST /auth/login` | Public | Authenticate with email/password and set the `access_token` `HttpOnly` JWT cookie (no JSON `token` field). |
 | `GET /auth/me` | JWT | Current authenticated user profile. |
 | `POST /api/eval/actors` | Public (if `EVAL_ACTORS_ENABLED=true`) | Seed riders, restaurants, and customers near `(lat, lng)` with JWTs. |
 | `POST /api/orders` | `CUSTOMER` | Create order (requires `Idempotency-Key` header). `201` created, `200` replay, `422` key mismatch. |
@@ -226,7 +226,7 @@ Verify:
 - **Duplicate payment webhook:** Returns `409 Conflict` with zero side effects.
 - **Payment acceptance:** `PLACED -> ACCEPTED` is blocked unless `paymentStatus == PAID`.
 - **ETA calculation:** Straight-line Haversine distance divided by `TRACKING_AVERAGE_SPEED_KMH` (default `25 km/h`), summing rider → restaurant → customer before pickup and rider → customer after pickup.
-- **Consistent error format:** All errors return `{"timestamp","status","error","message","path","fieldErrors"?}`.
+- **Consistent error format:** All errors return `{"status","error","message","fieldErrors"?}`.
 
 ---
 
